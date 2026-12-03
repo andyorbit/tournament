@@ -9,6 +9,7 @@ import { rateLimit } from '../lib/rate';
 import { audit } from '../lib/audit';
 import { ensureCommunity, ensureDefaultGame } from '../services/bootstrap';
 import { sendRawEmail } from '../services/notify';
+import { autoImportDiscordAvatar } from '../services/discordAvatar';
 import { addParticipant, type TournamentRow } from '../services/tournament';
 
 export const auth = new Hono<AppEnv>();
@@ -295,9 +296,13 @@ auth.get('/discord/callback', async (c) => {
         const clash = await first(c.env.DB, 'SELECT 1 FROM users WHERE email = ? AND id != ?', me.email.toLowerCase(), current.id);
         if (!clash) await run(c.env.DB, 'UPDATE users SET email = COALESCE(email, ?), email_verified_at = CASE WHEN email IS NULL OR email = ? THEN ? ELSE email_verified_at END WHERE id = ?', me.email.toLowerCase(), me.email.toLowerCase(), nowIso(), current.id);
       }
+      await autoImportDiscordAvatar(c.env, current.id);
       return c.redirect('/profile?linked=discord');
     }
     if (existing) {
+      // Keep the stored Discord avatar link current, and fill a missing site avatar from it.
+      await run(c.env.DB, "UPDATE auth_identities SET avatar_url = ?, provider_username = ? WHERE provider = 'discord' AND provider_user_id = ?", avatar, me.global_name ?? me.username, me.id);
+      await autoImportDiscordAvatar(c.env, existing.user_id);
       await createSession(c, existing.user_id);
       return c.redirect('/dashboard');
     }
@@ -316,6 +321,7 @@ auth.get('/discord/callback', async (c) => {
       else stmts.push(c.env.DB.prepare('INSERT INTO players (id, community_id, user_id, display_name) VALUES (?,?,?,?)').bind(newId('p_'), inv.community_id, userId, (me.global_name ?? me.username).slice(0, 40)));
       await c.env.DB.batch(stmts);
       await redeemInvite(c.env.DB, inv, userId);
+      await autoImportDiscordAvatar(c.env, userId);
       await createSession(c, userId);
       return c.redirect('/profile?welcome=1');
     }

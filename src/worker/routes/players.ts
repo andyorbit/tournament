@@ -1,4 +1,5 @@
 import { Hono } from 'hono';
+import { importDiscordAvatar } from '../services/discordAvatar';
 import { z } from 'zod';
 import type { AppEnv } from '../env';
 import { HttpError, all, body, first, hasRole, newId, nowIso, parseJson, requireRole, requireUser, run } from '../lib/util';
@@ -154,18 +155,7 @@ players.put('/me', async (c) => {
 /** Import the linked Discord avatar into R2 (fetch limited to Discord's CDN — no SSRF). */
 players.post('/me/discord-avatar', async (c) => {
   const u = requireUser(c);
-  const ident = await first<{ avatar_url: string | null }>(c.env.DB, "SELECT avatar_url FROM auth_identities WHERE user_id = ? AND provider = 'discord'", u.id);
-  if (!ident?.avatar_url || !ident.avatar_url.startsWith('https://cdn.discordapp.com/')) throw new HttpError(400, 'no_avatar', 'No Discord avatar to import — link Discord first');
-  const res = await fetch(ident.avatar_url, { redirect: 'error' });
-  if (!res.ok) throw new HttpError(502, 'fetch_failed', 'Could not download your Discord avatar');
-  const buf = new Uint8Array(await res.arrayBuffer());
-  if (buf.length > 2e6 || !(buf[0] === 0x89 && buf[1] === 0x50)) throw new HttpError(400, 'bad_image', 'Unexpected avatar format');
-  const id = newId('md_');
-  const key = `${u.communityId}/discord/${id}`;
-  await c.env.MEDIA.put(key, buf, { httpMetadata: { contentType: 'image/png' } });
-  await run(c.env.DB, "INSERT INTO media (id, community_id, storage_key, original_filename, mime, size, width, height, category, uploaded_by, status) VALUES (?,?,?,?,?,?,256,256,'image',?,'ready')", id, u.communityId, key, 'discord-avatar.png', 'image/png', buf.length, u.id);
-  await run(c.env.DB, 'UPDATE players SET avatar_media_id = ? WHERE id = ?', id, u.playerId);
-  return c.json({ id });
+  return c.json({ id: await importDiscordAvatar(c.env, u.id) });
 });
 
 // ---- Admin player management ----
