@@ -55,6 +55,7 @@ export const tournamentConfigSchema = z.object({
   schedule: z.object({ start: hm, end: hm, timezone: z.string().max(60), weekdays: z.array(z.number().int().min(0).max(6)).max(7) }),
   stages: z.array(z.discriminatedUnion('type', [leagueSchema, bracketSchema])).min(1).max(6),
   policies: z.record(z.string().max(60), z.string().max(2000)),
+  lateEntry: z.object({ selfJoin: z.boolean(), untilPercent: z.number().int().min(0).max(100) }).optional(),
 });
 
 export const themeSchema = z

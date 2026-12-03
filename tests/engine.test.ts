@@ -5,6 +5,7 @@ import { buildBracket, assertAcyclic, seedOrder } from '../src/shared/engine/bra
 import { progressBracket, downstreamOf, knockoutWinner } from '../src/shared/engine/progression';
 import { suggestSchedule, zonedToUtc, tzOffsetMinutes } from '../src/shared/engine/time';
 import { computeElo } from '../src/shared/engine/elo';
+import { leagueProgressPercent, missingPairings, placeLatePairings } from '../src/shared/engine/lateEntry';
 import { DEFAULT_LEAGUE, DEFAULT_PLAYOFFS } from '../src/shared/defaults';
 import type { BracketStageConfig, EngineMatch, Outcome } from '../src/shared/engine/types';
 
@@ -328,5 +329,45 @@ describe('elo', () => {
     expect(amended.get('a')).toBe(1184);
     const ff = computeElo([{ a: 'a', b: 'b', outcome: 'a_forfeit_win', completedAt: '1' }]);
     expect(ff.size).toBe(0);
+  });
+});
+
+describe('late entry', () => {
+  const six = ['p1', 'p2', 'p3', 'p4', 'p5', 'p6'];
+  const league = () =>
+    roundRobin(six, 1, 3).map((p) => ({ round: p.round, sequence: p.sequence, a: p.a, b: p.b, status: p.round <= 2 ? 'completed' : 'pending' }));
+
+  it('adds only the newcomer’s matches and leaves existing ones alone', () => {
+    const existing = league();
+    const missing = missingPairings([...six, 'p7'], existing, 1);
+    expect(missing).toHaveLength(6);
+    expect(missing.every((m) => m.a === 'p7' || m.b === 'p7')).toBe(true);
+    const placed = placeLatePairings(existing, missing, 3);
+    expect(placed).toHaveLength(6);
+    // never into a played round, never twice in a round, never over capacity
+    const all = [...existing, ...placed.map((p) => ({ ...p, status: 'pending' }))];
+    for (const p of placed) expect(p.round).toBeGreaterThan(2);
+    const byRound = new Map<number, string[]>();
+    for (const m of all) byRound.set(m.round, [...(byRound.get(m.round) ?? []), m.a!, m.b!]);
+    for (const [, ids] of byRound) {
+      expect(new Set(ids).size).toBe(ids.length);
+      expect(ids.length / 2).toBeLessThanOrEqual(3);
+    }
+    // every pair now meets exactly once
+    expect(missingPairings([...six, 'p7'], all, 1)).toHaveLength(0);
+  });
+
+  it('handles two newcomers and repeat encounters', () => {
+    const existing = league();
+    const missing = missingPairings([...six, 'p7', 'p8'], existing, 2);
+    // 2 encounters: existing pairs need one more each (15), plus 13 new pairs × 2
+    expect(missing).toHaveLength(15 + 13 * 2);
+    const placed = placeLatePairings(existing, missing, 4);
+    expect(placed).toHaveLength(missing.length);
+  });
+
+  it('measures progress for the cut-off', () => {
+    expect(leagueProgressPercent(league())).toBe(40); // 6 of 15 played
+    expect(leagueProgressPercent([])).toBe(0);
   });
 });

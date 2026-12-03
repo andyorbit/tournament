@@ -3,6 +3,7 @@ import { z } from 'zod';
 import type { AppEnv } from '../env';
 import { HttpError, all, body, first, hasRole, newId, nowIso, parseJson, requireRole, requireUser, run } from '../lib/util';
 import { requireView } from '../lib/access';
+import { rateLimit } from '../lib/rate';
 import { audit, activity } from '../lib/audit';
 import { tournamentConfigSchema, themeSchema } from '../../shared/schemas';
 import type { BracketStageConfig, LeagueStageConfig, TournamentConfig } from '../../shared/engine/types';
@@ -17,7 +18,9 @@ import {
   getMatches,
   getParticipants,
   getStages,
+  addParticipant,
   getTournament,
+  lateEntryStatus,
   leagueStandings,
   progress,
   resetPlayoffs,
@@ -120,6 +123,7 @@ tournaments.get('/:id', async (c) => {
     bracket,
     statuses,
     adjustments,
+    lateEntry: await lateEntryStatus(c.env.DB, t),
     serverTime: nowIso(),
   });
 });
@@ -363,15 +367,19 @@ tournaments.post('/:id/duplicate', async (c) => {
 tournaments.post('/:id/participants', async (c) => {
   const u = requireRole(c, 'admin');
   const t = await getTournament(c.env.DB, u.communityId, c.req.param('id'));
-  const b = await body(c, z.object({ playerId: z.string().max(40), factionId: z.string().max(40).nullish() }));
+  const b = await body(c, z.object({ playerId: z.string().max(40), factionId: z.string().max(40).nullish(), overrideCutoff: z.boolean().optional() }));
   const p = await first(c.env.DB, 'SELECT 1 FROM players WHERE id = ? AND community_id = ?', b.playerId, u.communityId);
   if (!p) throw new HttpError(400, 'validation', 'Unknown player');
-  const n = await first<{ n: number }>(c.env.DB, 'SELECT COUNT(*) n FROM participants WHERE tournament_id = ?', t.id);
-  const existing = await first<{ id: string }>(c.env.DB, 'SELECT id FROM participants WHERE tournament_id = ? AND player_id = ?', t.id, b.playerId);
-  if (existing) await run(c.env.DB, "UPDATE participants SET status = 'active', faction_id = COALESCE(?, faction_id) WHERE id = ?", b.factionId ?? null, existing.id);
-  else await run(c.env.DB, 'INSERT INTO participants (id,tournament_id,player_id,seed,faction_id) VALUES (?,?,?,?,?)', newId('pa_'), t.id, b.playerId, (n?.n ?? 0) + 1, b.factionId ?? null);
-  await audit(c.env.DB, u.communityId, u.id, 'participant.add', 'tournament', t.id, undefined, b);
-  return c.json({ ok: true, note: 'Regenerate unplayed fixtures to include the new participant.' });
+  const r = await addParticipant(c.env.DB, u.id, t, b.playerId, b.factionId ?? null, { overrideCutoff: b.overrideCutoff });
+  await audit(c.env.DB, u.communityId, u.id, 'participant.add', 'tournament', t.id, undefined, { ...b, ...r });
+  return c.json({ ok: true, ...r });
+});
+
+/** What adding a player now would do (late entry). */
+tournaments.get('/:id/late-entry', async (c) => {
+  const u = requireUser(c);
+  const t = await getTournament(c.env.DB, u.communityId, c.req.param('id'));
+  return c.json(await lateEntryStatus(c.env.DB, t));
 });
 
 tournaments.put('/:id/participants/:pid', async (c) => {
@@ -415,13 +423,19 @@ tournaments.post('/:id/join', async (c) => {
   const u = requireUser(c);
   if (!u.playerId || u.role === 'spectator') throw new HttpError(403, 'forbidden', 'Spectators cannot join tournaments');
   const t = await getTournament(c.env.DB, u.communityId, c.req.param('id'));
-  if (t.status !== 'registration_open') throw new HttpError(409, 'closed', 'Registration is not open');
   const b = await body(c, z.object({ factionId: z.string().max(40).nullish() }));
   const cfg = parseJson<TournamentConfig>(t.config, null as never);
-  const n = await first<{ n: number }>(c.env.DB, "SELECT COUNT(*) n FROM participants WHERE tournament_id = ? AND status = 'active'", t.id);
-  if ((n?.n ?? 0) >= cfg.maxParticipants) throw new HttpError(409, 'full', 'This tournament is full');
-  await run(c.env.DB, 'INSERT OR IGNORE INTO participants (id,tournament_id,player_id,seed,faction_id) VALUES (?,?,?,?,?)', newId('pa_'), t.id, u.playerId, (n?.n ?? 0) + 1, b.factionId ?? null);
-  return c.json({ ok: true });
+  if (t.status === 'registration_open') {
+    const n = await first<{ n: number }>(c.env.DB, "SELECT COUNT(*) n FROM participants WHERE tournament_id = ? AND status = 'active'", t.id);
+    if ((n?.n ?? 0) >= cfg.maxParticipants) throw new HttpError(409, 'full', 'This tournament is full');
+    await run(c.env.DB, 'INSERT OR IGNORE INTO participants (id,tournament_id,player_id,seed,faction_id) VALUES (?,?,?,?,?)', newId('pa_'), t.id, u.playerId, (n?.n ?? 0) + 1, b.factionId ?? null);
+    return c.json({ ok: true, created: 0 });
+  }
+  const late = await lateEntryStatus(c.env.DB, t);
+  if (!late.open || !late.selfJoin) throw new HttpError(409, 'closed', 'Registration is not open');
+  await rateLimit(c, 'late-join', 3, 3600);
+  const r = await addParticipant(c.env.DB, u.id, t, u.playerId, b.factionId ?? null, { selfJoin: true });
+  return c.json({ ok: true, ...r });
 });
 
 // ---- Engine operations ----

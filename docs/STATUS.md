@@ -28,6 +28,7 @@ Status as of 3 December 2026. ✅ = working and tested · 🟡 = partial (detail
 | Knockout draw policy (rematch / score / moderator), never auto-advancing | ✅ tested |
 | Bracket placeholders before qualification, automatic progression, conflict detection after amendments, cascading reset | ✅ tested |
 | Swiss system, double elimination, persistent challenge ladders, multiple groups, team events | ⛔ schema-ready (teams/groups tables), not implemented, not offered in the UI |
+| Late entry: adds only the newcomer's fixtures into free slots or catch-up rounds without moving booked matches; % played cut-off; optional self-join; invitations honour the cut-off | ✅ tested (engine) |
 | Rule versioning with impact warnings | ✅ |
 | Tournament wizard (simple/advanced, drafts, preview & match counts), duplication, lifecycle states with validated transitions | ✅ |
 | Sandbox/simulation copies (no notifications) + public what-if calculator | ✅ tested |
@@ -63,7 +64,7 @@ Status as of 3 December 2026. ✅ = working and tested · 🟡 = partial (detail
 
 ```
 npm run typecheck                  → 0 errors (strict)
-API_BASE=… npx vitest run          → 3 files, 55 tests passed
+API_BASE=… npx vitest run          → 3 files, 58 tests passed (incl. 3 late-entry engine tests)
   tests/engine.test.ts             29  round robin (15 matches/5 each/3 concurrent), odd counts, double RR, scoring, forfeits,
                                        multi-way ties & subset re-ranking, flagged unresolved ties, wildcard criteria, reseeding,
                                        rematch avoidance, frozen random draws, progression, amendments/conflicts, top-two-bye,

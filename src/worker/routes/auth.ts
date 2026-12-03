@@ -9,6 +9,7 @@ import { rateLimit } from '../lib/rate';
 import { audit } from '../lib/audit';
 import { ensureCommunity, ensureDefaultGame } from '../services/bootstrap';
 import { sendRawEmail } from '../services/notify';
+import { addParticipant, type TournamentRow } from '../services/tournament';
 
 export const auth = new Hono<AppEnv>();
 
@@ -172,6 +173,7 @@ interface InviteRow {
   max_uses: number;
   uses: number;
   revoked_at: string | null;
+  created_by: string | null;
 }
 
 async function loadInvite(db: D1Database, token: string): Promise<InviteRow> {
@@ -194,9 +196,13 @@ async function redeemInvite(db: D1Database, inv: InviteRow, userId: string) {
   if (!upd.meta.changes) throw new HttpError(400, 'invalid_invite', 'This invitation has just been used');
   if (inv.tournament_id) {
     const p = await first<{ id: string }>(db, 'SELECT id FROM players WHERE user_id = ?', userId);
-    if (p) {
-      const seed = await first<{ n: number }>(db, 'SELECT COUNT(*) n FROM participants WHERE tournament_id = ?', inv.tournament_id);
-      await run(db, 'INSERT OR IGNORE INTO participants (id,tournament_id,player_id,seed) VALUES (?,?,?,?)', newId('pa_'), inv.tournament_id, p.id, (seed?.n ?? 0) + 1);
+    const t = await first<TournamentRow>(db, 'SELECT * FROM tournaments WHERE id = ?', inv.tournament_id);
+    if (p && t) {
+      // An organiser's invitation counts as approval to join late, up to the cut-off. Past it, the
+      // account is still created and an organiser can add the player by hand.
+      await addParticipant(db, inv.created_by, t, p.id, null).catch((e) => {
+        if (!(e instanceof HttpError)) throw e;
+      });
     }
   }
 }

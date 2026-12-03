@@ -52,6 +52,7 @@ export function defaultTournamentConfig(): TournamentConfig {
     schedule: { start: '21:00', end: '23:00', timezone: 'Europe/London', weekdays: [1, 2, 3, 4, 5] },
     stages: [structuredClone(DEFAULT_LEAGUE), structuredClone(DEFAULT_PLAYOFFS)],
     policies: { ...DEFAULT_POLICIES },
+    lateEntry: { selfJoin: false, untilPercent: 50 },
   };
 }
 

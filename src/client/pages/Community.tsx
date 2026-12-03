@@ -16,7 +16,7 @@ interface Activity {
   tournament_name: string | null;
   tournament_slug: string | null;
   updated_at: string;
-  data: { featured?: boolean };
+  data: { featured?: boolean; name?: string; matches?: number };
   match: { id: string; a_name: string; b_name: string; winner: string | null; participant_a: string; outcome: string; round_label: string } | null;
   previews: { id: string; alt_text: string | null }[];
   post: { id: string; body: string; kind: string; author_id: string } | null;
@@ -76,6 +76,12 @@ function describe(a: Activity) {
       return (
         <>
           The playoff bracket for <Link to={`/t/${a.tournament_slug}/playoffs`}>{a.tournament_name}</Link> is set
+        </>
+      );
+    case 'late_entry':
+      return (
+        <>
+          <strong>{a.data?.name ?? 'A new player'}</strong> joined {a.tournament_name} late — {a.data?.matches ?? 0} new fixtures added
         </>
       );
     case 'champion_crowned':

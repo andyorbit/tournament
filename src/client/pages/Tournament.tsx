@@ -122,6 +122,7 @@ export function TournamentHome() {
       <div className="shell page stack">
         {d.tournament.isSandbox && <div className="sim-banner">Simulation sandbox — results here never affect real standings and no notifications are sent.</div>}
         {d.tournament.status === 'registration_open' ? <JoinPanel d={d} onJoined={reload} /> : <TournamentProgress d={d} />}
+        {d.tournament.status !== 'registration_open' && d.lateEntry?.open && d.lateEntry.selfJoin && !d.participants.some((p) => p.isMe && p.status === 'active') && <JoinPanel d={d} onJoined={reload} late />}
         {champ && <ChampionBanner p={champ} d={d} />}
         {featured && <FeaturedMatch m={featured} byId={byId} d={d} />}
         <div className="grid grid-main">
@@ -669,8 +670,8 @@ export function Rules() {
   );
 }
 
-/** Sign-up panel shown while registration is open. */
-function JoinPanel({ d, onJoined }: { d: TournamentDetail; onJoined: () => void }) {
+/** Sign-up panel shown while registration is open, or for late entry while the league is under way. */
+function JoinPanel({ d, onJoined, late }: { d: TournamentDetail; onJoined: () => void; late?: boolean }) {
   const { me, toast } = useApp();
   const game = useApi<{ game: { factions: { id: string; name: string; status: string }[]; terminology: Record<string, string> } }>(`/api/games/${d.tournament.gameId}`);
   const [faction, setFaction] = useState('');
@@ -679,9 +680,15 @@ function JoinPanel({ d, onJoined }: { d: TournamentDetail; onJoined: () => void 
   const joined = d.participants.some((p) => p.isMe && p.status === 'active');
   const full = active.length >= d.tournament.config.maxParticipants;
   const canJoin = !!me?.user?.playerId && me.user.role !== 'spectator';
+  if (late && !canJoin) return null;
   return (
     <section className="plate accent">
-      <SectionTitle as="h3" right={<span className="badge gold">{active.length} / {d.tournament.config.maxParticipants} signed up</span>}>Registration is open</SectionTitle>
+      <SectionTitle as="h3" right={<span className="badge gold">{active.length} / {d.tournament.config.maxParticipants} signed up</span>}>{late ? 'Late entry is open' : 'Registration is open'}</SectionTitle>
+      {late && (
+        <p className="small">
+          The league is {d.lateEntry.percent}% played; late entry closes at {d.lateEntry.untilPercent}%. Joining now gives you {d.lateEntry.newMatches} matches to catch up on, and everyone else one extra match against you. Your matches are added to upcoming rounds without moving anyone's booked games.
+        </p>
+      )}
       <div className="row" style={{ marginBottom: '0.75rem' }}>
         {active.map((p) => (
           <span key={p.id} className="who">
@@ -711,7 +718,7 @@ function JoinPanel({ d, onJoined }: { d: TournamentDetail; onJoined: () => void 
               setBusy(true);
               try {
                 await api(`/api/tournaments/${d.tournament.id}/join`, { body: { factionId: faction || null } });
-                toast('You have joined the tournament');
+                toast(late ? 'You have joined — your fixtures are on the Fixtures page' : 'You have joined the tournament');
                 onJoined();
               } catch (e) {
                 toast((e as Error).message, 'error');

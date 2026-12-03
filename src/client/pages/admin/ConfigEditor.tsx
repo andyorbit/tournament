@@ -135,6 +135,16 @@ export function ConfigEditor({ value, onChange, advanced }: { value: TournamentC
             Lock heroes/commanders
           </label>
         </div>
+        <div className="row" style={{ marginTop: 8, alignItems: 'flex-end' }}>
+          <div className="field" style={{ marginBottom: 0 }}>
+            <label htmlFor="le">Late entry allowed until the league is … % played</label>
+            <input id="le" type="number" min={0} max={100} value={(value.lateEntry ?? { untilPercent: 50 }).untilPercent} onChange={(e) => set({ lateEntry: { selfJoin: value.lateEntry?.selfJoin ?? false, untilPercent: num(e.target.value) } })} style={{ width: 90 }} />
+          </div>
+          <label className="check">
+            <input type="checkbox" checked={value.lateEntry?.selfJoin ?? false} onChange={(e) => set({ lateEntry: { untilPercent: value.lateEntry?.untilPercent ?? 50, selfJoin: e.target.checked } })} />
+            Members can join late themselves (otherwise an organiser adds them, or sends a tournament invitation)
+          </label>
+        </div>
       </fieldset>
       {advanced && (
         <fieldset>

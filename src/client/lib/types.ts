@@ -121,7 +121,21 @@ export interface TournamentDetail {
   bracket: { def: BracketDef; state: { seeds?: string[]; pools?: Record<string, string[]>; wildcard?: string | null; rematchWarnings?: string[] }; cfg: BracketStageConfig } | null;
   statuses: { player_id: string; state: string; match_id: string | null; updated_at: string }[];
   adjustments: { id: string; participant_id: string; points: number; reason: string; display_name: string; created_at: string }[];
+  lateEntry: LateEntry;
   serverTime: string;
+}
+
+export interface LateEntry {
+  leagueStarted: boolean;
+  percent: number;
+  untilPercent: number;
+  selfJoin: boolean;
+  open: boolean;
+  closed: boolean;
+  newMatches: number;
+  perPlayerAfter: number;
+  maxParticipants: number;
+  participants: number;
 }
 
 export interface MediaItem {

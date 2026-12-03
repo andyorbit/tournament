@@ -1,4 +1,5 @@
 import { roundRobin } from '../../shared/engine/roundRobin';
+import { leagueProgressPercent, missingPairings, placeLatePairings, type ExistingLeagueMatch } from '../../shared/engine/lateEntry';
 import { computeStandings, seedsFromStandings, type StandingRow } from '../../shared/engine/standings';
 import { buildBracket } from '../../shared/engine/bracket';
 import { downstreamOf, knockoutWinner, progressBracket } from '../../shared/engine/progression';
@@ -256,6 +257,104 @@ export async function generateLeague(db: D1Database, user: SessionUser, tid: str
   await db.batch(stmts);
   await audit(db, t.community_id, user.id, 'league.generate', 'tournament', tid, { removed: toDelete.length }, { created, preserved: keep.length });
   return { created, preserved: keep.length };
+}
+
+const LATE_STATUSES = new Set(['scheduled', 'active', 'paused']);
+
+/** Whether players can still join after fixtures exist, and what it costs. */
+export async function lateEntryStatus(db: D1Database, t: TournamentRow) {
+  const cfg = parseJson<TournamentConfig>(t.config, null as never);
+  const rule = cfg.lateEntry ?? { selfJoin: false, untilPercent: 50 };
+  const stage = (await getStages(db, t.id)).find((s) => s.type === 'round_robin');
+  const sc = stage ? parseJson<LeagueStageConfig>(stage.config, null as never) : null;
+  const ms = stage ? await all<ExistingLeagueMatch>(db, 'SELECT round, sequence, participant_a a, participant_b b, status FROM matches WHERE stage_id = ?', stage.id) : [];
+  const active = await first<{ n: number }>(db, "SELECT COUNT(*) n FROM participants WHERE tournament_id = ? AND status = 'active'", t.id);
+  const n = active?.n ?? 0;
+  const percent = leagueProgressPercent(ms);
+  const leagueStarted = ms.length > 0;
+  const leagueOver = leagueStarted && ms.every((m) => ['completed', 'cancelled', 'bye'].includes(m.status));
+  const playoffsStarted = !!(await first(db, "SELECT 1 FROM matches m JOIN stages s ON s.id = m.stage_id WHERE s.tournament_id = ? AND s.type = 'bracket' AND m.participant_a IS NOT NULL LIMIT 1", t.id));
+  const beforeCutoff = percent < rule.untilPercent;
+  return {
+    leagueStarted,
+    percent,
+    untilPercent: rule.untilPercent,
+    selfJoin: rule.selfJoin,
+    /** League still running and under the cut-off. */
+    open: leagueStarted && !leagueOver && !playoffsStarted && beforeCutoff && LATE_STATUSES.has(t.status),
+    /** Hard stop even for admins: the league has finished or playoffs have begun. */
+    closed: leagueOver || playoffsStarted,
+    newMatches: n * (sc?.encounters ?? 1),
+    perPlayerAfter: n * (sc?.encounters ?? 1),
+    maxParticipants: cfg.maxParticipants,
+    participants: n,
+  };
+}
+
+/**
+ * Adds only the league matches that are missing (e.g. for a late joiner). Existing matches,
+ * their times, rooms and reminders are never touched. New matches go into upcoming rounds
+ * where both players are free, otherwise into catch-up rounds at the end.
+ */
+export async function addMissingLeagueMatches(db: D1Database, actorId: string | null, tid: string): Promise<{ created: number; newRounds: number }> {
+  const t = await first<TournamentRow>(db, 'SELECT * FROM tournaments WHERE id = ?', tid);
+  if (!t) throw new HttpError(404, 'not_found', 'Tournament not found');
+  const cfg = parseJson<TournamentConfig>(t.config, null as never);
+  const stage = (await getStages(db, tid)).find((s) => s.type === 'round_robin');
+  if (!stage) throw new HttpError(400, 'no_league', 'This tournament has no league stage');
+  const sc = parseJson<LeagueStageConfig>(stage.config, null as never);
+  const parts = (await getParticipants(db, tid)).filter((p) => p.status === 'active').map((p) => p.id);
+  const existing = await all<ExistingLeagueMatch>(db, 'SELECT round, sequence, participant_a a, participant_b b, status FROM matches WHERE stage_id = ?', stage.id);
+  const missing = missingPairings(parts, existing, sc.encounters);
+  if (!missing.length) return { created: 0, newRounds: 0 };
+  const placed = placeLatePairings(existing, missing, cfg.concurrency);
+  const lastRound = Math.max(0, ...existing.map((m) => m.round));
+  const discord = parseJson<{ rooms?: { name: string }[] }>(t.discord, {});
+  await db.batch(
+    placed.map((p) =>
+      db
+        .prepare('INSERT INTO matches (id,tournament_id,stage_id,round,round_label,sequence,participant_a,participant_b,best_of,status,room) VALUES (?,?,?,?,?,?,?,?,?,?,?)')
+        .bind(newId('m_'), tid, stage.id, p.round, `Round ${p.round}`, p.sequence, p.a, p.b, sc.bestOf, 'pending', roomName(discord, p.sequence)),
+    ),
+  );
+  const newRounds = new Set(placed.filter((p) => p.round > lastRound).map((p) => p.round)).size;
+  await audit(db, t.community_id, actorId, 'league.late_entry', 'tournament', tid, undefined, { created: placed.length, newRounds });
+  return { created: placed.length, newRounds };
+}
+
+/** Adds a player to a tournament; if the league is under way, creates their fixtures too. */
+export async function addParticipant(
+  db: D1Database,
+  actorId: string | null,
+  t: TournamentRow,
+  playerId: string,
+  factionId: string | null,
+  opts: { overrideCutoff?: boolean; selfJoin?: boolean } = {},
+): Promise<{ added: boolean; created: number; newRounds: number; raisedMax?: number }> {
+  const late = await lateEntryStatus(db, t);
+  if (late.leagueStarted) {
+    if (late.closed) throw new HttpError(409, 'late_closed', 'The league has finished or the playoffs have started, so no one can join this tournament now.');
+    if (opts.selfJoin && !late.selfJoin) throw new HttpError(409, 'late_closed', 'Joining after the start is by organiser approval only. Ask an organiser to add you.');
+    if (!late.open && !opts.overrideCutoff)
+      throw new HttpError(409, 'late_cutoff', `The league is ${late.percent}% played, past the ${late.untilPercent}% late-entry cut-off.`);
+  }
+  const existing = await first<{ id: string; status: string }>(db, 'SELECT id, status FROM participants WHERE tournament_id = ? AND player_id = ?', t.id, playerId);
+  if (existing?.status === 'active') return { added: false, created: 0, newRounds: 0 };
+  let raisedMax: number | undefined;
+  if (late.participants + 1 > late.maxParticipants) {
+    if (opts.selfJoin) throw new HttpError(409, 'full', 'This tournament is full');
+    const cfg = parseJson<TournamentConfig>(t.config, null as never);
+    cfg.maxParticipants = raisedMax = late.participants + 1;
+    await run(db, 'UPDATE tournaments SET config = ?, updated_at = ? WHERE id = ?', JSON.stringify(cfg), nowIso(), t.id);
+  }
+  const count = await first<{ n: number }>(db, 'SELECT COUNT(*) n FROM participants WHERE tournament_id = ?', t.id);
+  if (existing) await run(db, "UPDATE participants SET status = 'active', faction_id = COALESCE(?, faction_id) WHERE id = ?", factionId, existing.id);
+  else await run(db, 'INSERT INTO participants (id,tournament_id,player_id,seed,faction_id) VALUES (?,?,?,?,?)', newId('pa_'), t.id, playerId, (count?.n ?? 0) + 1, factionId);
+  if (!late.leagueStarted) return { added: true, created: 0, newRounds: 0, raisedMax };
+  const r = await addMissingLeagueMatches(db, actorId, t.id);
+  const p = await first<{ display_name: string }>(db, 'SELECT display_name FROM players WHERE id = ?', playerId);
+  await activity(db, { communityId: t.community_id, tournamentId: t.id, kind: 'late_entry', actorId, entityType: 'player', entityId: playerId, data: { name: p?.display_name, matches: r.created } });
+  return { added: true, ...r, raisedMax };
 }
 
 export async function leagueStandings(db: D1Database, tid: string): Promise<{ stage: StageRow; cfg: LeagueStageConfig; rows: (StandingRow & { participant: Awaited<ReturnType<typeof getParticipants>>[number] })[] } | null> {

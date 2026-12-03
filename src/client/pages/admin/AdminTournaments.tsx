@@ -494,7 +494,7 @@ function Control({ d, reload }: TabProps) {
               <div>
                 {leagueMatches.filter((m) => m.status === 'completed').length} of {leagueMatches.length} played.
               </div>
-              <button className="btn" onClick={async () => { const r = await api<{ created: number; preserved: number }>(`/api/tournaments/${t.id}/generate-league`, { body: {} }).catch((e) => { alert(e.message); return null; }); if (r) { alert(`Created ${r.created} fixtures; kept ${r.preserved} played matches.`); reload(); } }}>
+              <button className="btn" onClick={async () => { if (leagueMatches.length && !window.confirm('This deletes and recreates every unplayed league match, so booked times and reminders are lost and rounds may be reshuffled. To add a late player, use Participants → Add instead — it keeps existing fixtures. Continue?')) return; const r = await api<{ created: number; preserved: number }>(`/api/tournaments/${t.id}/generate-league`, { body: {} }).catch((e) => { alert(e.message); return null; }); if (r) { alert(`Created ${r.created} fixtures; kept ${r.preserved} played matches.`); reload(); } }}>
                 {leagueMatches.length ? 'Regenerate unplayed fixtures' : 'Generate fixtures'}
               </button>
               <p className="tiny muted">Regenerating keeps every played or in-progress match and only rebuilds the rest (e.g. after adding or withdrawing a player).</p>
@@ -577,6 +577,8 @@ function PoolPicker({ d, reload }: TabProps) {
 }
 
 function Participants({ d, reload }: TabProps) {
+  const { toast } = useApp();
+  const late = d.lateEntry;
   const players = useApi<{ players: { id: string; display_name: string }[] }>('/api/players');
   const game = useApi<{ game: GameFull }>(`/api/games/${d.tournament.gameId}`);
   const act = useAction();
@@ -641,10 +643,36 @@ function Participants({ d, reload }: TabProps) {
             </option>
           ))}
         </select>
-        <button className="btn" disabled={!add} onClick={async () => { await act(() => api(`/api/tournaments/${d.tournament.id}/participants`, { body: { playerId: add } }), 'Player added — regenerate unplayed fixtures on the Control tab'); setAdd(''); reload(); }}>
-          Add
+        <button
+          className="btn"
+          disabled={!add || late.closed}
+          onClick={async () => {
+            const past = late.leagueStarted && !late.open;
+            if (past && !window.confirm(`The league is ${late.percent}% played, past the ${late.untilPercent}% cut-off. The new player may not finish their matches before the playoffs. Add anyway?`)) return;
+            try {
+              const r = await api<{ created: number; newRounds: number; raisedMax?: number }>(`/api/tournaments/${d.tournament.id}/participants`, { body: { playerId: add, overrideCutoff: past } });
+              toast(
+                late.leagueStarted
+                  ? `Player added with ${r.created} new fixtures${r.newRounds ? ` (${r.newRounds} catch-up round${r.newRounds > 1 ? 's' : ''} added)` : ''}. Existing matches weren't changed.${r.raisedMax ? ` Max players raised to ${r.raisedMax}.` : ''}`
+                  : `Player added${r.raisedMax ? `; max players raised to ${r.raisedMax}` : ''}`,
+              );
+              setAdd('');
+              reload();
+            } catch (e) {
+              toast((e as Error).message, 'error');
+            }
+          }}
+        >
+          {late.leagueStarted && !late.open && !late.closed ? 'Add anyway' : 'Add'}
         </button>
       </div>
+      {late.leagueStarted && (
+        <p className={`small ${late.closed || !late.open ? 'notice warn' : 'muted'}`}>
+          {late.closed
+            ? 'The league has finished or the playoffs have started, so no more players can be added.'
+            : `Late entry: the league is ${late.percent}% played (cut-off ${late.untilPercent}%). Adding a player creates ${late.newMatches} new matches — one against each current player — placed in upcoming rounds where both players are free, or in catch-up rounds at the end. Booked matches, times and reminders are not changed.`}
+        </p>
+      )}
       {withdraw && (
         <WithdrawDialog
           name={d.participants.find((p) => p.id === withdraw)!.display_name}

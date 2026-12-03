@@ -62,6 +62,8 @@ export interface TournamentConfig {
   schedule: { start: string; end: string; timezone: string; weekdays: number[] };
   stages: StageConfig[];
   policies: Record<string, string>; // human-readable rules (disconnects, no-shows, ...)
+  /** Joining after the league has started. Missing on older tournaments = admins only, until 50%. */
+  lateEntry?: { selfJoin: boolean; untilPercent: number };
 }
 
 /** Where a bracket slot's participant comes from. */
