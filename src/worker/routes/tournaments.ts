@@ -154,10 +154,20 @@ tournaments.post('/preview', async (c) => {
   const b = await body(c, z.object({ config: tournamentConfigSchema, participants: z.number().int().min(0).max(256) }));
   const cfg = b.config as TournamentConfig;
   try {
-    validateConfig(cfg, b.participants);
+    validateConfig(cfg); // structural problems block everything
   } catch (e) {
     return c.json({ ok: false, errors: (e as HttpError).details ?? [(e as Error).message] });
   }
+  // Player-count problems only block launching; a tournament can open for sign-ups first.
+  let warnings: string[] = [];
+  try {
+    validateConfig(cfg, b.participants);
+  } catch (e) {
+    warnings = ((e as HttpError).details as string[]) ?? [(e as Error).message];
+  }
+  if (b.participants < 2) warnings.push('At least 2 players are needed before fixtures can be generated.');
+  // Estimate for the expected field size when players haven't signed up yet.
+  b.participants = b.participants >= 2 ? b.participants : cfg.maxParticipants;
   let league = 0;
   let playoff = 0;
   let rounds = 0;
@@ -181,7 +191,7 @@ tournaments.post('/preview', async (c) => {
   }
   const league0 = cfg.stages.find((s) => s.type === 'round_robin') as LeagueStageConfig | undefined;
   const slot = (league0?.maxDurationMinutes ?? 30) + cfg.breakMinutes;
-  return c.json({ ok: true, league, playoff, total: league + playoff, rounds, games, estimatedHours: +((rounds * slot) / 60).toFixed(1) });
+  return c.json({ ok: true, warnings, basedOn: b.participants, league, playoff, total: league + playoff, rounds, games, estimatedHours: +((rounds * slot) / 60).toFixed(1) });
 });
 
 const updateInput = z.object({
@@ -286,7 +296,7 @@ tournaments.put('/:id/rules', async (c) => {
   const t = await getTournament(c.env.DB, u.communityId, c.req.param('id'));
   const b = await body(c, z.object({ config: tournamentConfigSchema, applies: z.enum(['future', 'retrospective']), note: z.string().max(500).optional(), confirm: z.boolean().optional() }));
   const parts = await getParticipants(c.env.DB, t.id);
-  validateConfig(b.config as TournamentConfig, parts.length);
+  validateConfig(b.config as TournamentConfig, ['draft', 'registration_open', 'registration_closed'].includes(t.status) ? undefined : parts.length);
   const old = parseJson<TournamentConfig>(t.config, null as never);
   const completed = await first<{ n: number }>(c.env.DB, "SELECT COUNT(*) n FROM matches WHERE tournament_id = ? AND status = 'completed'", t.id);
   const stageKeysChanged = JSON.stringify(old.stages.map((s) => [s.key, s.type])) !== JSON.stringify(b.config.stages.map((s) => [s.key, s.type]));

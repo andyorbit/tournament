@@ -121,7 +121,7 @@ export function TournamentHome() {
       <Hero d={d} />
       <div className="shell page stack">
         {d.tournament.isSandbox && <div className="sim-banner">Simulation sandbox — results here never affect real standings and no notifications are sent.</div>}
-        <TournamentProgress d={d} />
+        {d.tournament.status === 'registration_open' ? <JoinPanel d={d} onJoined={reload} /> : <TournamentProgress d={d} />}
         {champ && <ChampionBanner p={champ} d={d} />}
         {featured && <FeaturedMatch m={featured} byId={byId} d={d} />}
         <div className="grid grid-main">
@@ -666,5 +666,64 @@ export function Rules() {
         )}
       </div>
     </>
+  );
+}
+
+/** Sign-up panel shown while registration is open. */
+function JoinPanel({ d, onJoined }: { d: TournamentDetail; onJoined: () => void }) {
+  const { me, toast } = useApp();
+  const game = useApi<{ game: { factions: { id: string; name: string; status: string }[]; terminology: Record<string, string> } }>(`/api/games/${d.tournament.gameId}`);
+  const [faction, setFaction] = useState('');
+  const [busy, setBusy] = useState(false);
+  const active = d.participants.filter((p) => p.status === 'active');
+  const joined = d.participants.some((p) => p.isMe && p.status === 'active');
+  const full = active.length >= d.tournament.config.maxParticipants;
+  const canJoin = !!me?.user?.playerId && me.user.role !== 'spectator';
+  return (
+    <section className="plate accent">
+      <SectionTitle as="h3" right={<span className="badge gold">{active.length} / {d.tournament.config.maxParticipants} signed up</span>}>Registration is open</SectionTitle>
+      <div className="row" style={{ marginBottom: '0.75rem' }}>
+        {active.map((p) => (
+          <span key={p.id} className="who">
+            <Avatar mediaId={p.avatar_media_id} name={p.display_name} size={28} ring={p.faction_colour} /> {p.display_name}
+          </span>
+        ))}
+        {!active.length && <span className="muted small">Nobody yet — be the first.</span>}
+      </div>
+      {joined ? (
+        <div className="notice">You're in. Fixtures appear here once the organiser launches the tournament.</div>
+      ) : full ? (
+        <div className="notice warn">This tournament is full.</div>
+      ) : canJoin ? (
+        <div className="row">
+          {!!game.data?.game.factions.length && (
+            <select value={faction} onChange={(e) => setFaction(e.target.value)} aria-label="Your faction" style={{ width: 'auto' }}>
+              <option value="">Choose your {(game.data.game.terminology.faction ?? 'faction').toLowerCase()} later</option>
+              {game.data.game.factions.filter((f) => f.status === 'active').map((f) => (
+                <option key={f.id} value={f.id}>{f.name}</option>
+              ))}
+            </select>
+          )}
+          <button
+            className="btn primary"
+            disabled={busy}
+            onClick={async () => {
+              setBusy(true);
+              try {
+                await api(`/api/tournaments/${d.tournament.id}/join`, { body: { factionId: faction || null } });
+                toast('You have joined the tournament');
+                onJoined();
+              } catch (e) {
+                toast((e as Error).message, 'error');
+              } finally {
+                setBusy(false);
+              }
+            }}
+          >
+            Join this tournament
+          </button>
+        </div>
+      ) : null}
+    </section>
   );
 }

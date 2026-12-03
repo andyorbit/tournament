@@ -86,7 +86,7 @@ export interface StageRow {
 
 export const TRANSITIONS: Record<string, string[]> = {
   draft: ['registration_open', 'scheduled', 'active', 'cancelled'],
-  registration_open: ['registration_closed', 'draft', 'cancelled'],
+  registration_open: ['registration_closed', 'active', 'draft', 'cancelled'],
   registration_closed: ['scheduled', 'active', 'registration_open', 'cancelled'],
   scheduled: ['active', 'draft', 'cancelled'],
   active: ['paused', 'completed', 'cancelled'],
@@ -157,7 +157,8 @@ export async function createTournament(
 ): Promise<string> {
   const game = await first<{ id: string }>(db, 'SELECT id FROM games WHERE id = ? AND community_id = ?', input.gameId, user.communityId);
   if (!game) throw new HttpError(400, 'validation', 'Unknown game');
-  validateConfig(input.config, input.playerIds.length);
+  // Player-count rules apply at launch; drafts and open registration may start with any number.
+  validateConfig(input.config, input.status === 'active' ? input.playerIds.length : undefined);
   const id = newId('t_');
   let slug = slugify(input.name);
   if (await first(db, 'SELECT 1 FROM tournaments WHERE community_id = ? AND slug = ?', user.communityId, slug)) slug = `${slug}-${id.slice(-5)}`;
@@ -187,7 +188,7 @@ export function validateConfig(cfg: TournamentConfig, participantCount?: number)
     keys.add(s.key);
     if (s.type === 'round_robin') {
       if (s.encounters < 1 || s.encounters > 4) errs.push('Encounters per opponent must be 1–4.');
-      if (participantCount !== undefined && s.qualifyCount > participantCount) errs.push(`${s.name}: cannot qualify ${s.qualifyCount} from ${participantCount} participants.`);
+      if (participantCount !== undefined && s.qualifyCount > participantCount) errs.push(`${s.name}: ${s.qualifyCount} players qualify for the next stage, but only ${participantCount} have joined. Wait for more players, or lower “Players who qualify” in the Rules tab.`);
       const next = cfg.stages[i + 1];
       if (next?.type === 'bracket' && next.qualifiers > s.qualifyCount) errs.push(`${next.name} needs ${next.qualifiers} qualifiers but ${s.name} only qualifies ${s.qualifyCount}.`);
     } else {
@@ -219,6 +220,7 @@ export async function generateLeague(db: D1Database, user: SessionUser, tid: str
   const sc = parseJson<LeagueStageConfig>(stage.config, null as never);
   const parts = (await getParticipants(db, tid)).filter((p) => p.status === 'active');
   if (parts.length < 2) throw new HttpError(400, 'too_few', 'Add at least two participants first');
+  validateConfig(cfg, parts.length); // e.g. a six-player playoff format needs at least six players
   const existing = await all<MatchRow>(db, 'SELECT * FROM matches WHERE stage_id = ?', stage.id);
   const keep = existing.filter((m) => m.status === 'completed' || m.status === 'in_progress');
   const pairCount = new Map<string, number>();

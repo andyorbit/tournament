@@ -84,7 +84,7 @@ export function TournamentWizard() {
   const [config, setConfig] = useState<TournamentConfig>(defaultTournamentConfig());
   const [heroArt, setHeroArt] = useState('art:battlefield');
   const [picker, setPicker] = useState(false);
-  const [preview, setPreview] = useState<{ ok: boolean; errors?: string[]; league?: number; playoff?: number; total?: number; games?: { min: number; max: number }; estimatedHours?: number } | null>(null);
+  const [preview, setPreview] = useState<{ ok: boolean; errors?: string[]; warnings?: string[]; basedOn?: number; league?: number; playoff?: number; total?: number; games?: { min: number; max: number }; estimatedHours?: number } | null>(null);
   const [busy, setBusy] = useState(false);
   const [draft, setDraft] = useState(() => localStorage.getItem('wizard-draft'));
 
@@ -107,14 +107,14 @@ export function TournamentWizard() {
     api<typeof preview>('/api/tournaments/preview', { body: { config, participants: picked.length } }).then(setPreview);
   }, [step, config, picked.length]);
 
-  const create = async (status: 'draft' | 'active') => {
+  const create = async (status: 'draft' | 'registration_open' | 'active') => {
     setBusy(true);
     try {
       const r = await api<{ tournament: { id: string; slug: string } }>('/api/tournaments', { body: { gameId, name, description: desc || null, config, participants: picked.map((p) => ({ playerId: p.playerId, factionId: p.factionId || null })), startsAt: startsAt ? new Date(startsAt).toISOString() : null, status, generate: status === 'active' } });
       if (heroArt !== 'art:battlefield') await put(`/api/tournaments/${r.tournament.id}`, { theme: { heroArt } });
       localStorage.removeItem('wizard-draft');
       reloadTournaments();
-      toast(status === 'active' ? 'Tournament launched — fixtures generated' : 'Draft saved');
+      toast(status === 'active' ? 'Tournament launched — fixtures generated' : status === 'registration_open' ? 'Registration open — create invitation links that join this tournament' : 'Draft saved');
       nav(`/admin/tournaments/${r.tournament.id}`);
     } catch (e) {
       toast((e as Error).message, 'error');
@@ -125,7 +125,7 @@ export function TournamentWizard() {
   if (games.loading || players.loading) return <Loading />;
   const factions = game.data?.game.factions.filter((f) => f.status === 'active') ?? [];
   const term = game.data?.game.terminology ?? {};
-  const canNext = [!!gameId && !!templateId, name.trim().length > 0, picked.length >= 2, true, true, true, true][step];
+  const canNext = [!!gameId && !!templateId, name.trim().length > 0, true, true, true, true, true][step];
   return (
     <div className="stack">
       <h1 style={{ fontSize: '2rem', margin: 0 }}>Create a tournament</h1>
@@ -213,7 +213,7 @@ export function TournamentWizard() {
         {step === 2 && (
           <div className="stack">
             <p className="small muted">
-              Choose players in seeding order (drag to reorder). {config.factionLock ? `${term.faction ?? 'Faction'}s are locked once the tournament starts.` : ''} Need someone who isn't listed? Add them in <Link to="/admin/people">Players & access</Link>.
+              Choose the players who are already signed up, in seeding order (drag to reorder). It's fine to add only yourself, or nobody: open registration at the last step, then send invitation links that join this tournament. {config.factionLock ? `${term.faction ?? 'Faction'}s are locked once the tournament starts.` : ''} Need someone who isn't listed? Add them in <Link to="/admin/people">Players & access</Link>.
             </p>
             <div className="grid grid-2">
               <div>
@@ -314,6 +314,19 @@ export function TournamentWizard() {
                 </ul>
               </div>
             ) : (
+              <>
+              {!!preview.warnings?.length && (
+                <div className="notice warn">
+                  <strong>Ready to open for sign-ups, but not to launch yet:</strong>
+                  <ul>
+                    {preview.warnings.map((w) => (
+                      <li key={w}>{w}</li>
+                    ))}
+                  </ul>
+                  Choose <strong>Open registration</strong> below, invite your players, then launch from the tournament's admin page (Control → Generate fixtures, then set the status to Active).
+                </div>
+              )}
+              {preview.basedOn !== picked.length && <p className="small muted">Estimates below assume {preview.basedOn} players (your maximum).</p>}
               <div className="grid grid-3">
                 <div className="plate kpi">
                   <b>{preview.league}</b>
@@ -338,13 +351,17 @@ export function TournamentWizard() {
                   <span>Playing time (sequential rounds)</span>
                 </div>
               </div>
+              </>
             )}
             <p className="small muted">You can simulate this tournament with fake results first: create it, then use “Copy into sandbox” on its admin page.</p>
             <div className="row">
               <button className="btn" disabled={busy} onClick={() => create('draft')}>
                 Save as draft
               </button>
-              <button className="btn primary lg" disabled={busy || !preview?.ok} onClick={() => create('active')}>
+              <button className="btn" disabled={busy || !preview?.ok} onClick={() => create('registration_open')}>
+                Open registration
+              </button>
+              <button className="btn primary lg" disabled={busy || !preview?.ok || !!preview?.warnings?.length} onClick={() => create('active')}>
                 Launch & generate fixtures
               </button>
             </div>
@@ -427,7 +444,7 @@ function useAction() {
 
 const NEXT: Record<string, string[]> = {
   draft: ['registration_open', 'scheduled', 'active', 'cancelled'],
-  registration_open: ['registration_closed', 'draft', 'cancelled'],
+  registration_open: ['registration_closed', 'active', 'draft', 'cancelled'],
   registration_closed: ['scheduled', 'active', 'registration_open', 'cancelled'],
   scheduled: ['active', 'draft', 'cancelled'],
   active: ['paused', 'completed', 'cancelled'],
