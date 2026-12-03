@@ -1,0 +1,15 @@
+# Secrets - never commit (repo is public)
+*.env
+*.env.*
+.env*
+local.env.txt
+.dev.vars*
+!.dev.vars.example
+
+# Tooling / build output
+.wrangler/
+node_modules/
+dist/
+test-results/
+playwright-report/
+screenshots/tmp/

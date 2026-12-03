@@ -1,0 +1,38 @@
+# Administrator guide
+
+The site is built so you can play in the tournament instead of running it. Day-to-day, Administration → **Overview** lists only what needs a human: blockers (red) and warnings (amber), each with a **Resolve** link.
+
+## Inviting your friends
+Administration → **Players & access** → *Invite someone*. Choose a role (Player by default), optionally restrict the invite to one email address, a tournament to join, or an existing player record to claim. Copy the link: it's shown once, expires, can be single-use, and can be revoked. If you add players before they've signed up (to seed a tournament), invite them with "Claims player record" so their history attaches to their new account.
+
+## Running a tournament
+1. **Create**: Tournaments → *Create tournament*. Pick the game and a template (six-player league + wildcard playoffs is the default; the alternative gives the top two semi-final byes), name it, choose players in seed order and their factions, tweak format/scoring (Simple or Advanced), pick hero art, preview the match counts and **Launch**. Launching generates the 15 league fixtures (5 rounds × 3 simultaneous matches). The wizard autosaves; you can also *Save as draft*.
+2. **Schedule** (optional): the tournament's admin page → *Fixtures & results* → *Suggest a schedule* fits fixtures into your evening window (default 21:00–23:00 UK) without double-booking. Apply as *suggestions* or *confirmed*. Drag fixtures between days on the calendar. Players can also set or change their own match times; unscheduled matches can be played any time.
+3. **Play**: players report their own results in two clicks (no opponent confirmation). Standings update instantly. Use the **Live Centre** on tournament nights.
+4. **Playoffs**: once the league ends, *Control → Generate playoffs*. Seeds come from the table; if a tie affects seeding you'll be asked to resolve it (Standings tools → Administrator determination, or add a tiebreak match). The bracket fills itself as results come in; the wildcard and semi-final draw are fixed once decided.
+5. **Knockout draws** never advance anyone automatically. The match shows "needs resolving" until the players replay it (default), scores decide it, or a moderator reports the winner.
+6. The champion is crowned automatically when the final is reported. Archive the tournament when you're done; it stays in the Hall of Fame and archive.
+
+## Fixing mistakes
+- **Wrong result**: open the match → *Amend result* (moderators/admins can edit any match). Result history is kept.
+- **Changing an earlier result after later playoff rounds were played**: the admin overview flags the conflicting matches. Open the earlier match → *Reset result*: it resets every dependent playoff match too (after taking a snapshot).
+- **Undo anything big**: *Data & recovery → Snapshots → Restore*. Snapshots are automatic before resets, withdrawals and restores. Restores never re-send old notifications.
+- **Players leaving**: *Participants → Withdraw*. You decide whether their results stand or are voided; unplayed matches are cancelled. Then *Control → Regenerate unplayed fixtures* if needed (played matches are always kept).
+- **Point penalties or bonuses**: *Standings → Award or remove points* (a reason is required and shown publicly).
+
+## Rules
+*Rules* tab: every value is editable. Saving creates a new rules version (players see the history). If the change re-ranks completed matches (e.g. scoring), you'll see the impact and must confirm. Stages can't be restructured once matches are played; duplicate the tournament instead.
+
+## Trying things safely
+*Data & recovery → Copy into sandbox* makes an isolated copy (marked "Sandbox") where you can enter fake results, test tiebreakers and wildcards, and preview the bracket. Sandboxes never send notifications and never appear in history. Discard it when finished. The public Standings page also has a **What-if calculator** for everyone.
+
+## Look & feel
+- **Branding**: colours, fonts, sizes, corner radius, panel style, overlay darkness, light/dark mode, logo, banner, victory/defeat/trophy art and the default avatar, with live preview and contrast warnings. Presets give quick starting points.
+- Games and individual tournaments can override any of these (their own admin pages). Unset values inherit.
+- **Media library**: upload your own screenshots or artwork you have the right to use, organise by collection/tag, see where each file is used before deleting, and replace a file everywhere at once.
+
+## Notifications
+Administration → **Notifications**. Default rules: when scheduled (inbox + email), 24 h before (email), 1 h before (email + Discord), 10 min before (Discord + push), rescheduled, cancelled, results (inbox + Discord), playoffs and champion. Edit, pause, duplicate (copies start paused) or create rules. Templates support only whitelisted `{{variables}}` with preview. *Delivery history* shows every send, skip and failure with a retry button. Players choose their own channels, categories, quiet hours and mute periods, which can only remove notifications, never duplicate them.
+
+## Roles
+Owner (everything, incl. administrators, settings and backups) › Administrator (tournaments, games, branding, media, notifications) › Moderator (results, fixtures, content moderation) › Player › Spectator (view, comment, react). All checks happen on the server.

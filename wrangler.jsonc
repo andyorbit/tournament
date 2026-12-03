@@ -1,0 +1,40 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  // Production. Workers Builds runs `npx wrangler deploy`, which runs build.command first.
+  "name": "tournament",
+  "main": "src/worker/index.ts",
+  "compatibility_date": "2026-12-01",
+  "build": { "command": "npm run build:client" },
+  "assets": {
+    "directory": "./dist/client",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*", "/media/*", "/cal/*"]
+  },
+  "observability": { "enabled": true },
+  "d1_databases": [
+    { "binding": "DB", "database_name": "tournament-db", "database_id": "d6e93885-f4cd-4428-bad6-d50b5aa54175", "migrations_dir": "migrations" }
+  ],
+  "r2_buckets": [{ "binding": "MEDIA", "bucket_name": "tournament-media" }],
+  "triggers": { "crons": ["* * * * *"] },
+  "vars": {
+    "ENVIRONMENT": "production",
+    "APP_URL": "https://tournament.andyorbit.workers.dev",
+    "EMAIL_FROM": ""
+  },
+  "env": {
+    "staging": {
+      "name": "tournament-staging",
+      "d1_databases": [
+        { "binding": "DB", "database_name": "tournament-db-staging", "database_id": "572c7d65-d38b-4a96-baf5-49ff4f9212c7", "migrations_dir": "migrations" }
+      ],
+      "r2_buckets": [{ "binding": "MEDIA", "bucket_name": "tournament-media-staging" }],
+      "triggers": { "crons": ["* * * * *"] },
+      "vars": {
+        "ENVIRONMENT": "staging",
+        "APP_URL": "https://tournament-staging.andyorbit.workers.dev",
+        "EMAIL_FROM": ""
+      }
+    }
+  }
+}

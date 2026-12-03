@@ -1,0 +1,1074 @@
+import { useEffect, useMemo, useState } from 'react';
+import { Link, useNavigate, useParams } from 'react-router-dom';
+import { api, ApiError, del, mediaUrl, put, useApi } from '../../lib/api';
+import { useApp } from '../../lib/app';
+import type { TournamentConfig } from '../../../shared/engine/types';
+import { defaultTournamentConfig } from '../../../shared/defaults';
+import { ConfigEditor, OrderedList } from './ConfigEditor';
+import { Avatar, Confirm, ErrorState, Loading, MatchCard, SectionTitle, StatusBadge, statusLabel, Sigil } from '../../components/ui';
+import { MediaPicker } from '../../components/media';
+import { artUrl } from '../../lib/theme';
+import { fmtDateTime } from '../../lib/format';
+import type { TournamentDetail } from '../../lib/types';
+import { FixtureCalendar } from '../Tournament';
+import { ThemeEditor } from './AdminBranding';
+
+interface GameFull {
+  id: string;
+  name: string;
+  factions: { id: string; name: string; status: string; colour: string | null; icon_preset: string | null }[];
+  templates: { id: string; name: string; description: string | null; config: TournamentConfig }[];
+  terminology: Record<string, string>;
+}
+
+export function AdminTournaments() {
+  const { tournaments } = useApp();
+  return (
+    <div className="stack">
+      <div className="row between">
+        <h1 style={{ margin: 0, fontSize: '2rem' }}>Tournaments</h1>
+        <Link className="btn primary" to="/admin/tournaments/new">
+          Create tournament
+        </Link>
+      </div>
+      <section className="plate">
+        <table className="data">
+          <thead>
+            <tr>
+              <th>Name</th>
+              <th>Game</th>
+              <th>Status</th>
+              <th className="n">Players</th>
+              <th className="n">Played</th>
+            </tr>
+          </thead>
+          <tbody>
+            {tournaments.map((t) => (
+              <tr key={t.id}>
+                <td>
+                  <Link to={`/admin/tournaments/${t.id}`}>{t.name}</Link> {t.isSandbox && <span className="badge warn">sandbox</span>}
+                </td>
+                <td>{t.gameName}</td>
+                <td>
+                  <span className="badge">{statusLabel(t.status)}</span>
+                </td>
+                <td className="n">{t.participantCount}</td>
+                <td className="n">
+                  {t.played}/{t.totalMatches}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </section>
+    </div>
+  );
+}
+
+const STEPS = ['Game & template', 'Details', 'Participants', 'Format & scoring', 'Scheduling & notifications', 'Artwork', 'Preview & launch'];
+
+export function TournamentWizard() {
+  const nav = useNavigate();
+  const { toast, reloadTournaments } = useApp();
+  const games = useApi<{ games: { id: string; name: string; status: string }[] }>('/api/games');
+  const players = useApi<{ players: { id: string; display_name: string; avatar_media_id: string | null; faction_name: string | null }[] }>('/api/players');
+  const [step, setStep] = useState(0);
+  const [gameId, setGameId] = useState('');
+  const game = useApi<{ game: GameFull }>(gameId ? `/api/games/${gameId}` : null);
+  const [templateId, setTemplateId] = useState('');
+  const [advanced, setAdvanced] = useState(false);
+  const [name, setName] = useState('');
+  const [desc, setDesc] = useState('');
+  const [startsAt, setStartsAt] = useState('');
+  const [picked, setPicked] = useState<{ playerId: string; factionId: string }[]>([]);
+  const [config, setConfig] = useState<TournamentConfig>(defaultTournamentConfig());
+  const [heroArt, setHeroArt] = useState('art:battlefield');
+  const [picker, setPicker] = useState(false);
+  const [preview, setPreview] = useState<{ ok: boolean; errors?: string[]; league?: number; playoff?: number; total?: number; games?: { min: number; max: number }; estimatedHours?: number } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [draft, setDraft] = useState(() => localStorage.getItem('wizard-draft'));
+
+  useEffect(() => {
+    if (!gameId && games.data?.games[0]) setGameId(games.data.games[0].id);
+  }, [games.data, gameId]);
+  useEffect(() => {
+    const t = game.data?.game.templates.find((x) => x.id === templateId) ?? game.data?.game.templates[0];
+    if (t && !templateId) {
+      setTemplateId(t.id);
+      setConfig(structuredClone(t.config));
+    }
+  }, [game.data, templateId]);
+  // Autosave the wizard as a local draft.
+  useEffect(() => {
+    localStorage.setItem('wizard-draft', JSON.stringify({ gameId, templateId, name, desc, startsAt, picked, config, heroArt, step }));
+  }, [gameId, templateId, name, desc, startsAt, picked, config, heroArt, step]);
+  useEffect(() => {
+    if (step !== 6) return;
+    api<typeof preview>('/api/tournaments/preview', { body: { config, participants: picked.length } }).then(setPreview);
+  }, [step, config, picked.length]);
+
+  const create = async (status: 'draft' | 'active') => {
+    setBusy(true);
+    try {
+      const r = await api<{ tournament: { id: string; slug: string } }>('/api/tournaments', { body: { gameId, name, description: desc || null, config, participants: picked.map((p) => ({ playerId: p.playerId, factionId: p.factionId || null })), startsAt: startsAt ? new Date(startsAt).toISOString() : null, status, generate: status === 'active' } });
+      if (heroArt !== 'art:battlefield') await put(`/api/tournaments/${r.tournament.id}`, { theme: { heroArt } });
+      localStorage.removeItem('wizard-draft');
+      reloadTournaments();
+      toast(status === 'active' ? 'Tournament launched — fixtures generated' : 'Draft saved');
+      nav(`/admin/tournaments/${r.tournament.id}`);
+    } catch (e) {
+      toast((e as Error).message, 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+  if (games.loading || players.loading) return <Loading />;
+  const factions = game.data?.game.factions.filter((f) => f.status === 'active') ?? [];
+  const term = game.data?.game.terminology ?? {};
+  const canNext = [!!gameId && !!templateId, name.trim().length > 0, picked.length >= 2, true, true, true, true][step];
+  return (
+    <div className="stack">
+      <h1 style={{ fontSize: '2rem', margin: 0 }}>Create a tournament</h1>
+      {draft && step === 0 && (
+        <div className="notice row between">
+          <span>You have an unfinished tournament draft.</span>
+          <span className="row">
+            <button
+              className="btn sm"
+              onClick={() => {
+                const d = JSON.parse(draft);
+                setGameId(d.gameId);
+                setTemplateId(d.templateId);
+                setName(d.name);
+                setDesc(d.desc);
+                setStartsAt(d.startsAt);
+                setPicked(d.picked);
+                setConfig(d.config);
+                setHeroArt(d.heroArt);
+                setStep(d.step);
+                setDraft(null);
+              }}
+            >
+              Resume
+            </button>
+            <button className="btn sm ghost" onClick={() => { localStorage.removeItem('wizard-draft'); setDraft(null); }}>
+              Discard
+            </button>
+          </span>
+        </div>
+      )}
+      <ol className="tabs" style={{ listStyle: 'none', padding: 0 }} aria-label="Steps">
+        {STEPS.map((s, i) => (
+          <li key={s}>
+            <button aria-selected={i === step} aria-current={i === step ? 'step' : undefined} onClick={() => i <= step && setStep(i)} disabled={i > step}>
+              {i + 1}. {s}
+            </button>
+          </li>
+        ))}
+      </ol>
+      <section className="plate">
+        {step === 0 && (
+          <div className="stack">
+            <div className="field">
+              <label htmlFor="g">Game</label>
+              <select id="g" value={gameId} onChange={(e) => { setGameId(e.target.value); setTemplateId(''); }}>
+                {games.data?.games.filter((g) => g.status === 'active').map((g) => (
+                  <option key={g.id} value={g.id}>
+                    {g.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <label>Template</label>
+            <div className="grid grid-2">
+              {game.data?.game.templates.map((t) => (
+                <button key={t.id} className={`plate tight`} style={{ textAlign: 'left', cursor: 'pointer', borderColor: t.id === templateId ? 'var(--primary)' : undefined, color: 'var(--text)' }} onClick={() => { setTemplateId(t.id); setConfig(structuredClone(t.config)); }} aria-pressed={t.id === templateId}>
+                  <strong>{t.name}</strong>
+                  <div className="small muted">{t.description}</div>
+                </button>
+              ))}
+              <button className="plate tight" style={{ textAlign: 'left', cursor: 'pointer', color: 'var(--text)', borderColor: templateId === 'blank' ? 'var(--primary)' : undefined }} onClick={() => { setTemplateId('blank'); setConfig(defaultTournamentConfig()); setAdvanced(true); }}>
+                <strong>Start from defaults</strong>
+                <div className="small muted">Configure every stage yourself.</div>
+              </button>
+            </div>
+          </div>
+        )}
+        {step === 1 && (
+          <div className="stack">
+            <div className="field">
+              <label htmlFor="n">Tournament name</label>
+              <input id="n" type="text" maxLength={80} value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Winter Campaign 2026" />
+            </div>
+            <div className="field">
+              <label htmlFor="d">Description</label>
+              <textarea id="d" maxLength={4000} value={desc} onChange={(e) => setDesc(e.target.value)} />
+            </div>
+            <div className="field">
+              <label htmlFor="s">Start date (optional)</label>
+              <input id="s" type="datetime-local" value={startsAt} onChange={(e) => setStartsAt(e.target.value)} />
+            </div>
+          </div>
+        )}
+        {step === 2 && (
+          <div className="stack">
+            <p className="small muted">
+              Choose players in seeding order (drag to reorder). {config.factionLock ? `${term.faction ?? 'Faction'}s are locked once the tournament starts.` : ''} Need someone who isn't listed? Add them in <Link to="/admin/people">Players & access</Link>.
+            </p>
+            <div className="grid grid-2">
+              <div>
+                <h3 className="ui small muted">Available</h3>
+                <div className="stack-sm">
+                  {players.data?.players.filter((p) => !picked.some((x) => x.playerId === p.id)).map((p) => (
+                    <button key={p.id} className="drag-item" style={{ width: '100%', color: 'var(--text)' }} onClick={() => setPicked([...picked, { playerId: p.id, factionId: factions.find((f) => f.name === p.faction_name)?.id ?? '' }])}>
+                      <Avatar mediaId={p.avatar_media_id} name={p.display_name} size={28} />
+                      <span className="grow" style={{ textAlign: 'left' }}>
+                        {p.display_name}
+                      </span>
+                      <span className="small">Add →</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div>
+                <h3 className="ui small muted">
+                  Participants ({picked.length}/{config.maxParticipants})
+                </h3>
+                <OrderedList
+                  items={picked.map((p) => p.playerId)}
+                  label="Seeding order"
+                  onChange={(ids) => setPicked(ids.map((id) => picked.find((p) => p.playerId === id)!))}
+                  render={(id) => players.data?.players.find((p) => p.id === id)?.display_name ?? id}
+                />
+                {picked.length > 0 && factions.length > 0 && (
+                  <div className="stack-sm" style={{ marginTop: '1rem' }}>
+                    <h3 className="ui small muted">{term.faction ?? 'Faction'}s</h3>
+                    {picked.map((p, i) => (
+                      <div key={p.playerId} className="row nowrap">
+                        <span className="grow">{players.data?.players.find((x) => x.id === p.playerId)?.display_name}</span>
+                        <select aria-label="Faction" value={p.factionId} onChange={(e) => setPicked(picked.map((x, j) => (j === i ? { ...x, factionId: e.target.value } : x)))} style={{ width: 'auto' }}>
+                          <option value="">Player chooses</option>
+                          {factions.map((f) => (
+                            <option key={f.id} value={f.id}>
+                              {f.name}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+        {step === 3 && (
+          <div className="stack">
+            <div className="segmented" role="group" aria-label="Mode">
+              <button aria-pressed={!advanced} onClick={() => setAdvanced(false)}>
+                Simple
+              </button>
+              <button aria-pressed={advanced} onClick={() => setAdvanced(true)}>
+                Advanced
+              </button>
+            </div>
+            <ConfigEditor value={config} onChange={setConfig} advanced={advanced} />
+          </div>
+        )}
+        {step === 4 && (
+          <div className="stack">
+            <p>
+              Default schedule: {config.schedule.start}–{config.schedule.end} {config.schedule.timezone}, up to {config.concurrency} matches at once. You can generate suggested times after launch in the tournament's admin page.
+            </p>
+            <p>
+              Notifications use the community rules (reminders 24 h, 1 h and 10 min before each match, plus scheduling, cancellation, playoff and champion announcements). Edit them in <Link to="/admin/notifications">Notifications</Link>; Discord channels are set per tournament after creation.
+            </p>
+          </div>
+        )}
+        {step === 5 && (
+          <div className="stack">
+            <div className="cover-card" style={{ maxWidth: 640 }}>
+              <div className="art" style={{ backgroundImage: `url(${artUrl(heroArt)})` }} />
+              <div className="ov" />
+              <div className="txt">
+                <div className="t">{name || 'Your tournament'}</div>
+              </div>
+            </div>
+            <button className="btn" onClick={() => setPicker(true)}>
+              Choose hero artwork
+            </button>
+            <p className="small muted">More branding (colours, fonts, overlays) can be set after creation.</p>
+          </div>
+        )}
+        {step === 6 && (
+          <div className="stack">
+            {!preview ? (
+              <Loading />
+            ) : !preview.ok ? (
+              <div className="notice bad">
+                <strong>This configuration can't work yet:</strong>
+                <ul>
+                  {preview.errors?.map((e) => (
+                    <li key={e}>{e}</li>
+                  ))}
+                </ul>
+              </div>
+            ) : (
+              <div className="grid grid-3">
+                <div className="plate kpi">
+                  <b>{preview.league}</b>
+                  <span>League matches</span>
+                </div>
+                <div className="plate kpi">
+                  <b>{preview.playoff}</b>
+                  <span>Playoff matches</span>
+                </div>
+                <div className="plate kpi">
+                  <b>{preview.total}</b>
+                  <span>Competitive matches</span>
+                </div>
+                <div className="plate kpi">
+                  <b>
+                    {preview.games?.min}–{preview.games?.max}
+                  </b>
+                  <span>Individual games</span>
+                </div>
+                <div className="plate kpi">
+                  <b>≈ {preview.estimatedHours} h</b>
+                  <span>Playing time (sequential rounds)</span>
+                </div>
+              </div>
+            )}
+            <p className="small muted">You can simulate this tournament with fake results first: create it, then use “Copy into sandbox” on its admin page.</p>
+            <div className="row">
+              <button className="btn" disabled={busy} onClick={() => create('draft')}>
+                Save as draft
+              </button>
+              <button className="btn primary lg" disabled={busy || !preview?.ok} onClick={() => create('active')}>
+                Launch & generate fixtures
+              </button>
+            </div>
+          </div>
+        )}
+      </section>
+      <div className="row between">
+        <button className="btn ghost" disabled={step === 0} onClick={() => setStep(step - 1)}>
+          ← Back
+        </button>
+        {step < STEPS.length - 1 && (
+          <button className="btn primary" disabled={!canNext} onClick={() => setStep(step + 1)}>
+            Next →
+          </button>
+        )}
+      </div>
+      {picker && <MediaPicker onPick={(r) => { setHeroArt(r); setPicker(false); }} onClose={() => setPicker(false)} />}
+    </div>
+  );
+}
+
+const TABS = ['Control', 'Participants', 'Rules', 'Fixtures & results', 'Standings', 'Discord', 'Branding', 'Data & recovery'];
+
+export function TournamentManage() {
+  const { id } = useParams();
+  const q = useApi<TournamentDetail>(`/api/tournaments/${id}`);
+  const [tab, setTab] = useState(0);
+  if (q.loading) return <Loading />;
+  if (q.error || !q.data) return <ErrorState error={q.error} retry={q.reload} />;
+  const d = q.data;
+  return (
+    <div className="stack">
+      <div className="row between">
+        <div>
+          <div className="ui small muted">Manage tournament</div>
+          <h1 style={{ margin: 0, fontSize: '1.8rem' }}>{d.tournament.name}</h1>
+        </div>
+        <div className="row">
+          <span className="badge">{statusLabel(d.tournament.status)}</span>
+          <Link className="btn sm" to={`/t/${d.tournament.slug}`}>
+            View public page
+          </Link>
+        </div>
+      </div>
+      {d.tournament.isSandbox && <div className="sim-banner">Sandbox — isolated simulation. Nothing here notifies anyone or touches real standings.</div>}
+      <div className="tabs" role="tablist">
+        {TABS.map((t, i) => (
+          <button key={t} role="tab" aria-selected={tab === i} onClick={() => setTab(i)}>
+            {t}
+          </button>
+        ))}
+      </div>
+      {tab === 0 && <Control d={d} reload={q.reload} />}
+      {tab === 1 && <Participants d={d} reload={q.reload} />}
+      {tab === 2 && <RulesTab d={d} reload={q.reload} />}
+      {tab === 3 && <FixturesTab d={d} reload={q.reload} />}
+      {tab === 4 && <StandingsTools d={d} reload={q.reload} />}
+      {tab === 5 && <DiscordTab d={d} reload={q.reload} />}
+      {tab === 6 && <BrandingTab d={d} reload={q.reload} />}
+      {tab === 7 && <DataTab d={d} reload={q.reload} />}
+    </div>
+  );
+}
+
+type TabProps = { d: TournamentDetail; reload: () => void };
+
+function useAction() {
+  const { toast } = useApp();
+  return async (fn: () => Promise<unknown>, ok: string) => {
+    try {
+      await fn();
+      toast(ok);
+      return true;
+    } catch (e) {
+      toast((e as Error).message, 'error');
+      return false;
+    }
+  };
+}
+
+const NEXT: Record<string, string[]> = {
+  draft: ['registration_open', 'scheduled', 'active', 'cancelled'],
+  registration_open: ['registration_closed', 'draft', 'cancelled'],
+  registration_closed: ['scheduled', 'active', 'registration_open', 'cancelled'],
+  scheduled: ['active', 'draft', 'cancelled'],
+  active: ['paused', 'completed', 'cancelled'],
+  paused: ['active', 'cancelled'],
+  completed: ['archived', 'active'],
+  archived: ['completed'],
+  cancelled: ['draft', 'archived'],
+};
+
+function Control({ d, reload }: TabProps) {
+  const act = useAction();
+  const { reloadTournaments } = useApp();
+  const [confirm, setConfirm] = useState<null | 'playoffsReset' | 'reset' | 'force'>(null);
+  const league = d.stages.find((s) => s.type === 'round_robin');
+  const leagueMatches = d.matches.filter((m) => m.stage_id === league?.id);
+  const playoffMatches = d.matches.filter((m) => m.bracket_key);
+  const t = d.tournament;
+  const genPlayoffs = async (force = false) => {
+    try {
+      await api(`/api/tournaments/${t.id}/playoffs`, { body: { force } });
+      reload();
+    } catch (e) {
+      if ((e as ApiError).code === 'league_incomplete') setConfirm('force');
+      else alert((e as Error).message);
+    }
+  };
+  return (
+    <div className="stack">
+      <section className="plate">
+        <SectionTitle as="h3">Lifecycle</SectionTitle>
+        <div className="row">
+          <span>
+            Current status: <strong>{statusLabel(t.status)}</strong>
+          </span>
+          {NEXT[t.status]?.map((s) => (
+            <button key={s} className={`btn sm ${s === 'active' ? 'primary' : ''}`} onClick={async () => { if (await act(() => put(`/api/tournaments/${t.id}`, { status: s }), `Now ${statusLabel(s)}`)) { reload(); reloadTournaments(); } }}>
+              → {statusLabel(s)}
+            </button>
+          ))}
+        </div>
+      </section>
+      <div className="grid grid-2">
+        <section className="plate">
+          <SectionTitle as="h3">League</SectionTitle>
+          {league ? (
+            <div className="stack-sm">
+              <div>
+                {leagueMatches.filter((m) => m.status === 'completed').length} of {leagueMatches.length} played.
+              </div>
+              <button className="btn" onClick={async () => { const r = await api<{ created: number; preserved: number }>(`/api/tournaments/${t.id}/generate-league`, { body: {} }).catch((e) => { alert(e.message); return null; }); if (r) { alert(`Created ${r.created} fixtures; kept ${r.preserved} played matches.`); reload(); } }}>
+                {leagueMatches.length ? 'Regenerate unplayed fixtures' : 'Generate fixtures'}
+              </button>
+              <p className="tiny muted">Regenerating keeps every played or in-progress match and only rebuilds the rest (e.g. after adding or withdrawing a player).</p>
+            </div>
+          ) : (
+            <p className="muted">No league stage.</p>
+          )}
+        </section>
+        <section className="plate">
+          <SectionTitle as="h3">Playoffs</SectionTitle>
+          {d.bracket ? (
+            <div className="stack-sm">
+              {playoffMatches.length ? (
+                <>
+                  <div>
+                    {playoffMatches.filter((m) => m.status === 'completed').length} of {playoffMatches.length} played.
+                  </div>
+                  {d.bracket.cfg.wildcardCriterion === 'admin' && d.bracket.cfg.format === 'wildcard_six' && <WildcardPicker d={d} reload={reload} />}
+                  {d.bracket.cfg.semiPairing === 'manual' && <PoolPicker d={d} reload={reload} />}
+                  <button className="btn" onClick={() => setConfirm('playoffsReset')}>
+                    Reset playoffs (league untouched)
+                  </button>
+                </>
+              ) : (
+                <button className="btn primary" onClick={() => genPlayoffs()}>
+                  Generate playoffs from the league table
+                </button>
+              )}
+            </div>
+          ) : (
+            <p className="muted">No playoff stage.</p>
+          )}
+        </section>
+      </div>
+      <section className="plate">
+        <SectionTitle as="h3">Danger zone</SectionTitle>
+        <button className="btn danger" onClick={() => setConfirm('reset')}>
+          Reset the whole tournament
+        </button>
+        <p className="tiny muted">Deletes all matches and point adjustments (a snapshot is saved first and can be restored from “Data & recovery”).</p>
+      </section>
+      {confirm === 'playoffsReset' && <Confirm title="Reset the playoffs?" danger body="All playoff matches and results are removed. League results stay. A snapshot is saved first." confirmText="Reset playoffs" onConfirm={async () => { await api(`/api/tournaments/${t.id}/playoffs/reset`, { body: {} }); reload(); }} onClose={() => setConfirm(null)} />}
+      {confirm === 'reset' && <Confirm title="Reset the entire tournament?" danger typeToConfirm={t.name} body="Every match, result and adjustment is removed and the tournament returns to draft. A snapshot is saved first." confirmText="Reset everything" onConfirm={async () => { await api(`/api/tournaments/${t.id}/reset`, { body: { confirmName: t.name } }); reload(); }} onClose={() => setConfirm(null)} />}
+      {confirm === 'force' && <Confirm title="League not finished" body="Some league matches are unplayed. Generate the playoffs from the current table anyway? Unplayed league matches will stay in the fixture list." confirmText="Generate anyway" onConfirm={() => genPlayoffs(true)} onClose={() => setConfirm(null)} />}
+    </div>
+  );
+}
+
+function WildcardPicker({ d, reload }: TabProps) {
+  const losers = d.matches.filter((m) => m.bracket_key?.startsWith('R1') && m.status === 'completed').map((m) => (m.winner === m.participant_a ? m.participant_b : m.participant_a));
+  const byId = new Map(d.participants.map((p) => [p.id, p]));
+  if (!losers.length) return <p className="small muted">The wildcard can be chosen once the quarter-finals are complete.</p>;
+  return (
+    <div className="field">
+      <label htmlFor="wcp">Wildcard (administrator selection)</label>
+      <select id="wcp" value={d.bracket?.state.wildcard ?? ''} onChange={async (e) => { await api(`/api/tournaments/${d.tournament.id}/wildcard`, { body: { participantId: e.target.value || null } }); reload(); }}>
+        <option value="">— choose —</option>
+        {losers.map((id) => (
+          <option key={id!} value={id!}>
+            {byId.get(id!)?.display_name}
+          </option>
+        ))}
+      </select>
+    </div>
+  );
+}
+
+function PoolPicker({ d, reload }: TabProps) {
+  const [order, setOrder] = useState<string[]>(d.bracket?.state.pools?.SF ?? []);
+  const byId = new Map(d.participants.map((p) => [p.id, p]));
+  return (
+    <div className="stack-sm">
+      <label>Semi-final draw (1st plays 4th, 2nd plays 3rd)</label>
+      <OrderedList items={order.length ? order : d.participants.filter((p) => p.status === 'active').slice(0, 4).map((p) => p.id)} label="Semi-final order" onChange={setOrder} render={(id) => byId.get(id)?.display_name ?? id} />
+      <button className="btn sm" onClick={async () => { await api(`/api/tournaments/${d.tournament.id}/wildcard`, { body: { participantId: d.bracket?.state.wildcard ?? null, poolOrder: order } }); reload(); }}>
+        Save pairings
+      </button>
+    </div>
+  );
+}
+
+function Participants({ d, reload }: TabProps) {
+  const players = useApi<{ players: { id: string; display_name: string }[] }>('/api/players');
+  const game = useApi<{ game: GameFull }>(`/api/games/${d.tournament.gameId}`);
+  const act = useAction();
+  const [add, setAdd] = useState('');
+  const [withdraw, setWithdraw] = useState<string | null>(null);
+  const active = d.participants.filter((p) => p.status === 'active');
+  return (
+    <section className="plate stack">
+      <SectionTitle as="h3">Participants ({active.length})</SectionTitle>
+      <table className="data">
+        <thead>
+          <tr>
+            <th className="n">Seed</th>
+            <th>Player</th>
+            <th>{game.data?.game.terminology.faction ?? 'Faction'}</th>
+            <th>Status</th>
+            <th />
+          </tr>
+        </thead>
+        <tbody>
+          {d.participants.map((p) => (
+            <tr key={p.id}>
+              <td className="n">
+                <input type="number" min={1} defaultValue={p.seed ?? ''} aria-label={`Seed for ${p.display_name}`} style={{ width: 64 }} onBlur={async (e) => { if (+e.target.value !== p.seed) { await act(() => put(`/api/tournaments/${d.tournament.id}/participants/${p.id}`, { seed: +e.target.value }), 'Seed saved'); reload(); } }} />
+              </td>
+              <td>
+                <span className="who">
+                  <Avatar mediaId={p.avatar_media_id} name={p.display_name} size={28} /> {p.display_name}
+                </span>
+              </td>
+              <td>
+                <select value={p.faction_id ?? ''} aria-label={`Faction for ${p.display_name}`} onChange={async (e) => { await act(() => put(`/api/tournaments/${d.tournament.id}/participants/${p.id}`, { factionId: e.target.value || null }), 'Faction updated'); reload(); }} style={{ width: 'auto' }}>
+                  <option value="">—</option>
+                  {game.data?.game.factions.map((f) => (
+                    <option key={f.id} value={f.id} disabled={f.status !== 'active' && f.id !== p.faction_id}>
+                      {f.name}
+                    </option>
+                  ))}
+                </select>{' '}
+                <Sigil preset={p.faction_preset} colour={p.faction_colour} size={16} />
+              </td>
+              <td>
+                <span className="badge">{p.status}</span>
+              </td>
+              <td>
+                {p.status === 'active' && (
+                  <button className="btn sm" onClick={() => setWithdraw(p.id)}>
+                    Withdraw / remove
+                  </button>
+                )}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <div className="row">
+        <select value={add} onChange={(e) => setAdd(e.target.value)} aria-label="Player to add" style={{ width: 'auto' }}>
+          <option value="">Add a player…</option>
+          {players.data?.players.filter((p) => !active.some((x) => x.player_id === p.id)).map((p) => (
+            <option key={p.id} value={p.id}>
+              {p.display_name}
+            </option>
+          ))}
+        </select>
+        <button className="btn" disabled={!add} onClick={async () => { await act(() => api(`/api/tournaments/${d.tournament.id}/participants`, { body: { playerId: add } }), 'Player added — regenerate unplayed fixtures on the Control tab'); setAdd(''); reload(); }}>
+          Add
+        </button>
+      </div>
+      {withdraw && (
+        <WithdrawDialog
+          name={d.participants.find((p) => p.id === withdraw)!.display_name}
+          played={d.matches.filter((m) => m.status === 'completed' && (m.participant_a === withdraw || m.participant_b === withdraw)).length}
+          onClose={() => setWithdraw(null)}
+          onConfirm={async (mode) => {
+            if (mode === 'remove') await del(`/api/tournaments/${d.tournament.id}/participants/${withdraw}`);
+            else await put(`/api/tournaments/${d.tournament.id}/participants/${withdraw}`, { status: 'withdrawn', voidResults: mode === 'void' });
+            reload();
+          }}
+        />
+      )}
+    </section>
+  );
+}
+
+function WithdrawDialog({ name, played, onClose, onConfirm }: { name: string; played: number; onClose: () => void; onConfirm: (m: 'keep' | 'void' | 'remove') => Promise<void> }) {
+  const [mode, setMode] = useState<'keep' | 'void' | 'remove'>(played ? 'keep' : 'remove');
+  return (
+    <Confirm
+      title={`Withdraw ${name}?`}
+      danger
+      confirmText="Confirm"
+      body={
+        <div className="stack-sm">
+          <p>Their unplayed matches will be cancelled. {played ? `They have ${played} completed match(es) — decide what happens to those results:` : ''}</p>
+          {played > 0 ? (
+            <>
+              <label className="check">
+                <input type="radio" name="wd" checked={mode === 'keep'} onChange={() => setMode('keep')} /> Keep their results (opponents keep their points)
+              </label>
+              <label className="check">
+                <input type="radio" name="wd" checked={mode === 'void'} onChange={() => setMode('void')} /> Void their league results (removed from the table)
+              </label>
+            </>
+          ) : (
+            <label className="check">
+              <input type="radio" name="wd" checked={mode === 'remove'} onChange={() => setMode('remove')} /> Remove them completely
+            </label>
+          )}
+          <p className="tiny muted">A snapshot is saved first.</p>
+        </div>
+      }
+      onConfirm={() => onConfirm(mode)}
+      onClose={onClose}
+    />
+  );
+}
+
+function RulesTab({ d, reload }: TabProps) {
+  const [cfg, setCfg] = useState<TournamentConfig>(structuredClone(d.tournament.config));
+  const [applies, setApplies] = useState<'future' | 'retrospective'>('future');
+  const [note, setNote] = useState('');
+  const [impact, setImpact] = useState<string[] | null>(null);
+  const { toast } = useApp();
+  const save = async (confirm = false) => {
+    try {
+      const r = await put<{ needsConfirmation?: boolean; impact?: string[]; version?: number }>(`/api/tournaments/${d.tournament.id}/rules`, { config: cfg, applies, note: note || undefined, confirm });
+      if (r.needsConfirmation) setImpact(r.impact ?? []);
+      else {
+        toast(`Rules saved as version ${r.version}`);
+        setImpact(null);
+        reload();
+      }
+    } catch (e) {
+      toast((e as Error).message, 'error');
+    }
+  };
+  return (
+    <section className="plate stack">
+      <SectionTitle as="h3" right={<span className="badge">Version {d.tournament.rulesVersion}</span>}>Rules</SectionTitle>
+      <ConfigEditor value={cfg} onChange={setCfg} advanced />
+      <fieldset>
+        <legend>Save as a new rules version</legend>
+        <div className="row">
+          <label className="check">
+            <input type="radio" name="ap" checked={applies === 'future'} onChange={() => setApplies('future')} /> Applies to future matches
+          </label>
+          <label className="check">
+            <input type="radio" name="ap" checked={applies === 'retrospective'} onChange={() => setApplies('retrospective')} /> Retrospective (all matches)
+          </label>
+        </div>
+        <div className="field">
+          <label htmlFor="rn">Change note (shown in rule history)</label>
+          <input id="rn" type="text" maxLength={500} value={note} onChange={(e) => setNote(e.target.value)} />
+        </div>
+        <button className="btn primary" onClick={() => save()}>
+          Save rules
+        </button>
+      </fieldset>
+      {impact && (
+        <Confirm
+          title="This change affects completed matches"
+          body={
+            <ul>
+              {impact.map((i) => (
+                <li key={i}>{i}</li>
+              ))}
+            </ul>
+          }
+          confirmText="Apply anyway"
+          onConfirm={() => save(true)}
+          onClose={() => setImpact(null)}
+        />
+      )}
+    </section>
+  );
+}
+
+function FixturesTab({ d, reload }: TabProps) {
+  const byId = useMemo(() => new Map(d.participants.map((p) => [p.id, p])), [d.participants]);
+  const [sugg, setSugg] = useState<{ matchId: string; at: string; assumptions: string }[] | null>(null);
+  const [from, setFrom] = useState(new Date().toISOString().slice(0, 10));
+  const cfg = d.tournament.config;
+  const act = useAction();
+  const [manual, setManual] = useState({ a: '', b: '', label: 'Tiebreak match' });
+  return (
+    <div className="stack">
+      <section className="plate">
+        <SectionTitle as="h3">Suggest a schedule</SectionTitle>
+        <p className="small muted">
+          Fits unscheduled fixtures into {cfg.schedule.start}–{cfg.schedule.end} ({cfg.schedule.timezone}) on the chosen playing days, {cfg.concurrency} at a time, without double-booking. Suggested times are clearly marked until confirmed.
+        </p>
+        <div className="row">
+          <label>
+            Starting
+            <input type="date" value={from} onChange={(e) => setFrom(e.target.value)} />
+          </label>
+          <button className="btn" style={{ alignSelf: 'flex-end' }} onClick={async () => setSugg((await api<{ suggestions: typeof sugg }>(`/api/tournaments/${d.tournament.id}/schedule/suggest`, { body: { from, weekdays: cfg.schedule.weekdays, start: cfg.schedule.start, end: cfg.schedule.end, onlyUnscheduled: true } })).suggestions)}>
+            Suggest
+          </button>
+        </div>
+        {sugg && (
+          <div className="stack-sm" style={{ marginTop: '0.75rem' }}>
+            {sugg.length === 0 && <p className="muted">Nothing left to schedule.</p>}
+            {sugg.map((s) => {
+              const m = d.matches.find((x) => x.id === s.matchId)!;
+              return (
+                <div key={s.matchId} className="row between small">
+                  <span>
+                    {byId.get(m.participant_a!)?.display_name} v {byId.get(m.participant_b!)?.display_name}
+                  </span>
+                  <span className="muted">{fmtDateTime(s.at)}</span>
+                </div>
+              );
+            })}
+            {sugg[0] && <p className="tiny muted">Assumptions: {sugg[0].assumptions}</p>}
+            {sugg.length > 0 && (
+              <div className="row">
+                <button className="btn" onClick={async () => { await act(() => api(`/api/tournaments/${d.tournament.id}/schedule/apply`, { body: { items: sugg, confirmed: false } }), 'Suggested times applied'); setSugg(null); reload(); }}>
+                  Apply as suggestions
+                </button>
+                <button className="btn primary" onClick={async () => { await act(() => api(`/api/tournaments/${d.tournament.id}/schedule/apply`, { body: { items: sugg, confirmed: true } }), 'Schedule confirmed — players notified'); setSugg(null); reload(); }}>
+                  Apply and confirm
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+      </section>
+      <FixtureCalendar matches={d.matches} byId={byId} onChanged={reload} />
+      <section className="plate">
+        <SectionTitle as="h3">All matches</SectionTitle>
+        <div className="mlist">
+          {d.matches.map((m) => (
+            <div key={m.id} className="row nowrap">
+              <span style={{ width: 130 }} className="small muted">
+                {m.round_label}
+              </span>
+              <div className="grow">
+                <MatchCard m={m} byId={byId} />
+              </div>
+              <StatusBadge m={m} />
+            </div>
+          ))}
+        </div>
+      </section>
+      <section className="plate">
+        <SectionTitle as="h3">Add a manual fixture</SectionTitle>
+        <div className="row">
+          {(['a', 'b'] as const).map((k) => (
+            <select key={k} value={manual[k]} onChange={(e) => setManual({ ...manual, [k]: e.target.value })} aria-label={`Player ${k.toUpperCase()}`} style={{ width: 'auto' }}>
+              <option value="">Player…</option>
+              {d.participants.filter((p) => p.status === 'active').map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.display_name}
+                </option>
+              ))}
+            </select>
+          ))}
+          <input type="text" value={manual.label} onChange={(e) => setManual({ ...manual, label: e.target.value })} aria-label="Label" style={{ width: 200 }} />
+          <button className="btn" disabled={!manual.a || !manual.b} onClick={async () => { await act(() => api('/api/matches', { body: { tournamentId: d.tournament.id, stageId: d.stages[0].id, a: manual.a, b: manual.b, roundLabel: manual.label } }), 'Fixture added'); reload(); }}>
+            Add fixture
+          </button>
+        </div>
+        <p className="tiny muted">Use for tiebreak matches or custom pairings. Extra league fixtures count in the standings.</p>
+      </section>
+    </div>
+  );
+}
+
+function StandingsTools({ d, reload }: TabProps) {
+  const act = useAction();
+  const [adj, setAdj] = useState({ participantId: '', points: 0, reason: '' });
+  const [order, setOrder] = useState<string[]>(d.standings?.rows.map((r) => r.participantId) ?? []);
+  const [reason, setReason] = useState('');
+  const byId = new Map(d.participants.map((p) => [p.id, p]));
+  const tied = d.standings?.rows.filter((r) => r.tied) ?? [];
+  return (
+    <div className="stack">
+      <section className="plate">
+        <SectionTitle as="h3">Award or remove points</SectionTitle>
+        <div className="row">
+          <select value={adj.participantId} onChange={(e) => setAdj({ ...adj, participantId: e.target.value })} aria-label="Player" style={{ width: 'auto' }}>
+            <option value="">Player…</option>
+            {d.participants.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.display_name}
+              </option>
+            ))}
+          </select>
+          <input type="number" value={adj.points} onChange={(e) => setAdj({ ...adj, points: +e.target.value })} aria-label="Points (negative to deduct)" style={{ width: 100 }} />
+          <input type="text" placeholder="Reason (required)" value={adj.reason} onChange={(e) => setAdj({ ...adj, reason: e.target.value })} aria-label="Reason" style={{ width: 280 }} />
+          <button className="btn" disabled={!adj.participantId || !adj.points || adj.reason.length < 3} onClick={async () => { await act(() => api(`/api/tournaments/${d.tournament.id}/adjustments`, { body: adj }), 'Adjustment recorded'); reload(); }}>
+            Apply
+          </button>
+        </div>
+        {d.adjustments.map((a) => (
+          <div key={a.id} className="row small" style={{ marginTop: 6 }}>
+            {a.display_name}: {a.points > 0 ? '+' : ''}
+            {a.points} — {a.reason}
+            <button className="btn sm ghost" onClick={async () => { await del(`/api/tournaments/${d.tournament.id}/adjustments/${a.id}`); reload(); }}>
+              Remove
+            </button>
+          </div>
+        ))}
+      </section>
+      <section className="plate">
+        <SectionTitle as="h3">Administrator determination</SectionTitle>
+        <p className="small muted">{tied.length ? `${tied.length} players are currently tied after all tiebreakers.` : 'No unresolved ties right now.'} This order is used only by the “Administrator determination” tiebreaker — i.e. only where everything else is level.</p>
+        <OrderedList items={order} label="Determination order" onChange={setOrder} render={(id) => byId.get(id)?.display_name ?? id} />
+        <div className="row" style={{ marginTop: 8 }}>
+          <input type="text" placeholder="Reason (e.g. tiebreak match won)" value={reason} onChange={(e) => setReason(e.target.value)} style={{ width: 320 }} aria-label="Reason" />
+          <button className="btn" disabled={reason.length < 3} onClick={async () => { await act(() => api(`/api/tournaments/${d.tournament.id}/admin-order`, { body: { order, reason } }), 'Order saved'); reload(); }}>
+            Save order
+          </button>
+        </div>
+      </section>
+    </div>
+  );
+}
+
+function DiscordTab({ d, reload }: TabProps) {
+  const [f, setF] = useState({ guildUrl: d.tournament.discord.guildUrl ?? '', announceWebhook: d.tournament.discord.announceWebhook ?? '', resultsWebhook: d.tournament.discord.resultsWebhook ?? '', rooms: d.tournament.discord.rooms.length ? d.tournament.discord.rooms : [{ name: 'Match Room 1', url: '' }, { name: 'Match Room 2', url: '' }, { name: 'Match Room 3', url: '' }] });
+  const act = useAction();
+  return (
+    <section className="plate stack">
+      <SectionTitle as="h3">Discord</SectionTitle>
+      <p className="small muted">
+        Webhooks post announcements and results into your channels (Server settings → Integrations → Webhooks → New webhook → Copy URL). Voice room links let players jump straight into their match room. Interactive bot commands (/standings, /ready…) are not implemented yet; webhooks and links work without a bot.
+      </p>
+      <div className="field">
+        <label htmlFor="gu">Server invite / channel link</label>
+        <input id="gu" type="url" value={f.guildUrl} onChange={(e) => setF({ ...f, guildUrl: e.target.value })} placeholder="https://discord.gg/…" />
+      </div>
+      <div className="grid grid-2">
+        <div className="field">
+          <label htmlFor="aw">Announcements webhook</label>
+          <input id="aw" type="url" value={f.announceWebhook} onChange={(e) => setF({ ...f, announceWebhook: e.target.value })} placeholder="https://discord.com/api/webhooks/…" />
+          <button className="btn sm" style={{ marginTop: 6 }} onClick={() => act(() => api('/api/admin/discord/test', { body: { tournamentId: d.tournament.id, which: 'announceWebhook' } }), 'Test message sent')}>
+            Send test
+          </button>
+        </div>
+        <div className="field">
+          <label htmlFor="rw">Results webhook (optional)</label>
+          <input id="rw" type="url" value={f.resultsWebhook} onChange={(e) => setF({ ...f, resultsWebhook: e.target.value })} />
+          <button className="btn sm" style={{ marginTop: 6 }} onClick={() => act(() => api('/api/admin/discord/test', { body: { tournamentId: d.tournament.id, which: 'resultsWebhook' } }), 'Test message sent')}>
+            Send test
+          </button>
+        </div>
+      </div>
+      <label>Match rooms (voice channels)</label>
+      {f.rooms.map((r, i) => (
+        <div key={i} className="row nowrap">
+          <input type="text" value={r.name} aria-label="Room name" onChange={(e) => setF({ ...f, rooms: f.rooms.map((x, j) => (j === i ? { ...x, name: e.target.value } : x)) })} style={{ width: 200 }} />
+          <input type="url" value={r.url ?? ''} aria-label="Voice channel link" placeholder="https://discord.com/channels/…" onChange={(e) => setF({ ...f, rooms: f.rooms.map((x, j) => (j === i ? { ...x, url: e.target.value } : x)) })} />
+          <button className="btn sm ghost" onClick={() => setF({ ...f, rooms: f.rooms.filter((_, j) => j !== i) })} aria-label="Remove room">
+            ✕
+          </button>
+        </div>
+      ))}
+      <div className="row">
+        <button className="btn sm" onClick={() => setF({ ...f, rooms: [...f.rooms, { name: `Match Room ${f.rooms.length + 1}`, url: '' }] })}>
+          Add room
+        </button>
+        <button className="btn primary" onClick={async () => { if (await act(() => put(`/api/tournaments/${d.tournament.id}`, { discord: f }), 'Discord settings saved')) reload(); }}>
+          Save
+        </button>
+      </div>
+    </section>
+  );
+}
+
+function BrandingTab({ d, reload }: TabProps) {
+  const act = useAction();
+  const [picker, setPicker] = useState(false);
+  const [meta, setMeta] = useState({ name: d.tournament.name, description: d.tournament.description ?? '', visibility: d.tournament.visibility, gameVersion: d.tournament.gameVersion ?? '' });
+  return (
+    <div className="stack">
+      <section className="plate">
+        <SectionTitle as="h3">Details</SectionTitle>
+        <div className="grid grid-2">
+          <div className="field">
+            <label htmlFor="tn">Name</label>
+            <input id="tn" type="text" value={meta.name} onChange={(e) => setMeta({ ...meta, name: e.target.value })} />
+          </div>
+          <div className="field">
+            <label htmlFor="gv">Game version / patch</label>
+            <input id="gv" type="text" value={meta.gameVersion} onChange={(e) => setMeta({ ...meta, gameVersion: e.target.value })} />
+          </div>
+          <div className="field">
+            <label htmlFor="tv">Visibility</label>
+            <select id="tv" value={meta.visibility} onChange={(e) => setMeta({ ...meta, visibility: e.target.value })}>
+              <option value="community">Community members only</option>
+              <option value="public">Public (when the site allows public viewing)</option>
+            </select>
+          </div>
+        </div>
+        <div className="field">
+          <label htmlFor="td">Description</label>
+          <textarea id="td" value={meta.description} onChange={(e) => setMeta({ ...meta, description: e.target.value })} />
+        </div>
+        <div className="row">
+          {d.tournament.heroMediaId && <img src={mediaUrl(d.tournament.heroMediaId, 'thumb')!} alt="" style={{ width: 160 }} />}
+          <button className="btn" onClick={() => setPicker(true)}>
+            Hero image from library
+          </button>
+          {d.tournament.heroMediaId && (
+            <button className="btn ghost" onClick={async () => { await put(`/api/tournaments/${d.tournament.id}`, { heroMediaId: null }); reload(); }}>
+              Use theme artwork instead
+            </button>
+          )}
+          <button className="btn primary" onClick={async () => { if (await act(() => put(`/api/tournaments/${d.tournament.id}`, { name: meta.name, description: meta.description, visibility: meta.visibility, gameVersion: meta.gameVersion || null }), 'Saved')) reload(); }}>
+            Save details
+          </button>
+        </div>
+      </section>
+      <ThemeEditor level="tournament" initial={d.tournament.theme} inheritFrom={d.game?.theme} onSave={async (theme) => { await put(`/api/tournaments/${d.tournament.id}`, { theme }); reload(); }} />
+      {picker && <MediaPicker onPick={async (r) => { setPicker(false); if (r.startsWith('media:')) await put(`/api/tournaments/${d.tournament.id}`, { heroMediaId: r.slice(6) }); else await put(`/api/tournaments/${d.tournament.id}`, { heroMediaId: null, theme: { ...d.tournament.theme, heroArt: r } }); reload(); }} onClose={() => setPicker(false)} />}
+    </div>
+  );
+}
+
+function DataTab({ d, reload }: TabProps) {
+  const snaps = useApi<{ snapshots: { id: string; reason: string; created_at: string }[] }>(`/api/tournaments/${d.tournament.id}/snapshots`);
+  const nav = useNavigate();
+  const act = useAction();
+  const { reloadTournaments } = useApp();
+  const [restore, setRestore] = useState<string | null>(null);
+  const [dup, setDup] = useState({ name: `${d.tournament.name} II`, participants: true, rules: true, branding: true, discord: true });
+  const [importText, setImportText] = useState('');
+  const [importPreview, setImportPreview] = useState<{ name: string; matches: number; participants: number; unmatchedPlayers: string[]; gameFound: boolean } | null>(null);
+  return (
+    <div className="stack">
+      <section className="plate">
+        <SectionTitle as="h3">Export</SectionTitle>
+        <div className="row">
+          <a className="btn" href={`/api/tournaments/${d.tournament.id}/export/json`}>
+            Full tournament (JSON)
+          </a>
+          <a className="btn" href={`/api/tournaments/${d.tournament.id}/export/standings.csv`}>
+            Standings CSV
+          </a>
+          <a className="btn" href={`/api/tournaments/${d.tournament.id}/export/fixtures.csv`}>
+            Fixtures CSV
+          </a>
+          <a className="btn" href={`/api/tournaments/${d.tournament.id}/export/results.csv`}>
+            Results CSV
+          </a>
+        </div>
+      </section>
+      <section className="plate">
+        <SectionTitle as="h3" right={<button className="btn sm" onClick={async () => { await api(`/api/tournaments/${d.tournament.id}/snapshots`, { body: {} }); snaps.reload(); }}>Take snapshot now</button>}>Snapshots</SectionTitle>
+        <p className="small muted">Taken automatically before resets, withdrawals and restores. Restoring replaces matches, stages and adjustments with the snapshot; it never re-sends old notifications.</p>
+        {snaps.data?.snapshots.map((s) => (
+          <div key={s.id} className="row between small" style={{ padding: '0.3rem 0', borderBottom: '1px solid var(--line-soft)' }}>
+            <span>
+              {fmtDateTime(s.created_at)} — {s.reason}
+            </span>
+            <button className="btn sm" onClick={() => setRestore(s.id)}>
+              Restore
+            </button>
+          </div>
+        ))}
+      </section>
+      <section className="plate">
+        <SectionTitle as="h3">Duplicate</SectionTitle>
+        <div className="row">
+          <input type="text" value={dup.name} onChange={(e) => setDup({ ...dup, name: e.target.value })} aria-label="New name" style={{ width: 280 }} />
+          {(['participants', 'rules', 'branding', 'discord'] as const).map((k) => (
+            <label key={k} className="check">
+              <input type="checkbox" checked={dup[k]} onChange={(e) => setDup({ ...dup, [k]: e.target.checked })} /> {k}
+            </label>
+          ))}
+        </div>
+        <p className="tiny muted">Results, completed matches and pending notifications are never copied.</p>
+        <div className="row">
+          <button className="btn" onClick={async () => { const r = await api<{ tournament: { id: string } }>(`/api/tournaments/${d.tournament.id}/duplicate`, { body: { name: dup.name, copy: dup } }); reloadTournaments(); nav(`/admin/tournaments/${r.tournament.id}`); }}>
+            Duplicate
+          </button>
+          <button className="btn" onClick={async () => { const r = await api<{ tournament: { id: string } }>(`/api/tournaments/${d.tournament.id}/duplicate`, { body: { name: `${d.tournament.name} (sandbox)`, copy: { participants: true, rules: true }, sandbox: true } }); reloadTournaments(); nav(`/admin/tournaments/${r.tournament.id}`); }}>
+            Copy into sandbox (simulate)
+          </button>
+          {d.tournament.isSandbox && (
+            <button className="btn danger" onClick={async () => { if (await act(() => del(`/api/tournaments/${d.tournament.id}`), 'Sandbox discarded')) { reloadTournaments(); nav('/admin/tournaments'); } }}>
+              Discard sandbox
+            </button>
+          )}
+        </div>
+      </section>
+      <section className="plate">
+        <SectionTitle as="h3">Import a tournament export</SectionTitle>
+        <textarea value={importText} onChange={(e) => setImportText(e.target.value)} placeholder="Paste exported JSON here" aria-label="Tournament JSON" />
+        <div className="row" style={{ marginTop: 6 }}>
+          <button className="btn" onClick={async () => { try { setImportPreview((await api<{ preview: typeof importPreview }>('/api/tournaments/import', { body: { data: JSON.parse(importText), preview: true } })).preview); } catch (e) { alert((e as Error).message); } }}>
+            Preview import
+          </button>
+          {importPreview && (
+            <button className="btn primary" disabled={!importPreview.gameFound || importPreview.unmatchedPlayers.length > 0} onClick={async () => { const r = await api<{ id: string }>('/api/tournaments/import', { body: { data: JSON.parse(importText), preview: false } }); reloadTournaments(); nav(`/admin/tournaments/${r.id}`); }}>
+              Import as a new tournament
+            </button>
+          )}
+        </div>
+        {importPreview && (
+          <div className="notice small" style={{ marginTop: 8 }}>
+            {importPreview.name}: {importPreview.participants} participants, {importPreview.matches} matches. {importPreview.gameFound ? '' : 'Game not found here. '}
+            {importPreview.unmatchedPlayers.length ? `Create these players first: ${importPreview.unmatchedPlayers.join(', ')}` : 'All players matched.'}
+          </div>
+        )}
+      </section>
+      {restore && <Confirm title="Restore this snapshot?" danger body="Current matches, stages and point adjustments are replaced by the snapshot (the current state is snapshotted first)." confirmText="Restore" onConfirm={async () => { await api(`/api/tournaments/${d.tournament.id}/snapshots/${restore}/restore`, { body: {} }); reload(); }} onClose={() => setRestore(null)} />}
+    </div>
+  );
+}

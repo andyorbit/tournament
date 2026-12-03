@@ -1,0 +1,4 @@
+# Copy to .dev.vars for local development (never commit .dev.vars)
+BOOTSTRAP_TOKEN=dev-bootstrap
+DISCORD_CLIENT_ID=
+DISCORD_CLIENT_SECRET=
