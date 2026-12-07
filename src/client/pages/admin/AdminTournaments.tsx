@@ -12,6 +12,7 @@ import { fmtDateTime } from '../../lib/format';
 import type { TournamentDetail } from '../../lib/types';
 import { FixtureCalendar } from '../Tournament';
 import { ThemeEditor } from './AdminBranding';
+import { DiscordPostPanel } from './DiscordPost';
 
 interface GameFull {
   id: string;
@@ -929,6 +930,8 @@ function DiscordTab({ d, reload }: TabProps) {
   const [f, setF] = useState({ guildUrl: d.tournament.discord.guildUrl ?? '', announceWebhook: d.tournament.discord.announceWebhook ?? '', resultsWebhook: d.tournament.discord.resultsWebhook ?? '', rooms: d.tournament.discord.rooms.length ? d.tournament.discord.rooms : [{ name: 'Match Room 1', url: '' }, { name: 'Match Room 2', url: '' }, { name: 'Match Room 3', url: '' }] });
   const act = useAction();
   return (
+    <div className="stack">
+    <DiscordPostPanel d={d} />
     <section className="plate stack">
       <SectionTitle as="h3">Discord</SectionTitle>
       <p className="small muted">
@@ -973,6 +976,7 @@ function DiscordTab({ d, reload }: TabProps) {
         </button>
       </div>
     </section>
+    </div>
   );
 }
 

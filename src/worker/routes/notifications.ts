@@ -191,6 +191,56 @@ notifications.post('/admin/deliveries/:id/retry', async (c) => {
   return c.json({ ok: true });
 });
 
+/**
+ * Posts a picture card (fixtures/results/standings) drawn in the organiser's browser to the
+ * tournament's Discord webhook. Only PNGs, only to the tournament's own validated webhook, never
+ * with @everyone/role mentions.
+ */
+const cardMeta = z.object({
+  tournamentId: z.string().max(40),
+  channel: z.enum(['announceWebhook', 'resultsWebhook']),
+  title: z.string().trim().min(1).max(200),
+  message: z.string().max(1500).optional().default(''),
+  url: z.string().max(300).optional(),
+});
+notifications.post('/admin/discord/card', async (c) => {
+  const u = requireRole(c, 'moderator');
+  await rateLimit(c, 'discord-card', 12, 600, u.id);
+  const form = await c.req.formData().catch(() => null);
+  const file = form?.get('image');
+  const meta = cardMeta.safeParse(JSON.parse(String(form?.get('meta') ?? '{}')));
+  if (!meta.success) throw new HttpError(400, 'validation', 'Invalid post details');
+  if (!(file instanceof File)) throw new HttpError(400, 'validation', 'No image attached');
+  if (file.size > 7_500_000) throw new HttpError(413, 'too_large', 'The image is too large for Discord (max ~7.5 MB)');
+  const buf = new Uint8Array(await file.arrayBuffer());
+  if (!(buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47)) throw new HttpError(400, 'bad_image', 'The image must be a PNG');
+  const m = meta.data;
+  const t = await first<{ discord: string | null; name: string; slug: string; is_sandbox: number }>(c.env.DB, 'SELECT discord, name, slug, is_sandbox FROM tournaments WHERE id = ? AND community_id = ? AND deleted_at IS NULL', m.tournamentId, u.communityId);
+  if (!t) throw new HttpError(404, 'not_found', 'Tournament not found');
+  if (t.is_sandbox) throw new HttpError(409, 'sandbox', 'Sandboxes never post to Discord');
+  const cfg = parseJson<Record<string, string>>(t.discord, {});
+  const url = cfg[m.channel] || (m.channel === 'resultsWebhook' ? cfg.announceWebhook : '');
+  const { isDiscordWebhook } = await import('../services/notify');
+  if (!url || !isDiscordWebhook(url)) throw new HttpError(400, 'not_configured', 'Save a valid Discord webhook URL on the Discord tab first');
+  const link = `${c.env.APP_URL}/t/${encodeURIComponent(t.slug)}${m.url && /^\/[\w\-/]*$/.test(m.url) ? m.url : ''}`;
+  const fd = new FormData();
+  fd.append(
+    'payload_json',
+    JSON.stringify({
+      content: m.message.replace(/@(everyone|here)/gi, '@​$1') || undefined,
+      allowed_mentions: { parse: [] },
+      embeds: [{ title: m.title, url: link, color: 0xc9a24a, image: { url: 'attachment://card.png' } }],
+      attachments: [{ id: 0, filename: 'card.png' }],
+    }),
+  );
+  fd.append('files[0]', new Blob([buf], { type: 'image/png' }), 'card.png');
+  const res = await fetch(url + '?wait=true', { method: 'POST', body: fd });
+  if (res.status === 429) throw new HttpError(429, 'rate_limited', 'Discord is rate limiting this webhook — try again in a minute');
+  if (!res.ok) throw new HttpError(502, 'discord_error', `Discord rejected the post (HTTP ${res.status})`);
+  await audit(c.env.DB, u.communityId, u.id, 'discord.card', 'tournament', m.tournamentId, undefined, { channel: m.channel, title: m.title });
+  return c.json({ ok: true });
+});
+
 notifications.post('/admin/discord/test', async (c) => {
   const u = requireRole(c, 'admin');
   await rateLimit(c, 'discord-test', 10, 600, u.id);

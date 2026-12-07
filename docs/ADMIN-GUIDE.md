@@ -37,3 +37,7 @@ Administration → **Notifications**. Default rules: when scheduled (inbox + ema
 
 ## Roles
 Owner (everything, incl. administrators, settings and backups) › Administrator (tournaments, games, branding, media, notifications) › Moderator (results, fixtures, content moderation) › Player › Spectator (view, comment, react). All checks happen on the server.
+
+### Picture posts to Discord
+
+Admin → tournament → **Discord** tab → **Post a picture to Discord**. Choose **Fixtures**, **Results**, **Standings** or **Playoffs**, then pick the rounds. You can turn the player line-up, the standings table and booked times on or off, and edit the title, subtitle, an optional "stamp" (e.g. *Roster full*), the footer lines and a message. The preview updates as you go. **Post to Discord** sends the picture to the announcements or results channel, and **Download PNG** saves it. The picture is drawn in your browser, using the tournament's theme, colours and art. @everyone and @here are always switched off. Moderators can post too.

@@ -55,6 +55,7 @@ Status as of 3 December 2026. ✅ = working and tested · 🟡 = partial (detail
 | Rules engine, templates (whitelisted variables, escaping, preview), outbox, claims, retries with backoff, expiry, duplicate suppression, quiet hours, muting, delivery history | ✅ |
 | Website inbox | ✅ |
 | Discord webhooks with restricted @mentions | ✅ (needs a webhook URL per tournament) |
+| One-click picture posts to Discord (fixtures / results / standings / playoffs, themed, with preview and controls) | ✅ |
 | Email | 🟡 provider code ready; needs Cloudflare Email Sending binding + sender domain |
 | Web Push | ⛔ subscription and VAPID sending not implemented; the channel reports "not available" |
 | Discord bot slash commands / DMs | ⛔ |
