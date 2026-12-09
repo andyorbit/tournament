@@ -70,7 +70,6 @@ export async function createTeam(
   // as long as they haven't played; their unplayed solo fixtures go.
   const solo = await all<{ id: string; player_id: string }>(db, "SELECT id, player_id FROM participants WHERE tournament_id = ? AND player_id IN (?,?) AND status = 'active'", t.id, aId, bId);
   for (const sp of solo) {
-    if (!opts.staff) throw new HttpError(409, 'entered_solo', 'You are entered on your own; ask an organiser to pair you.');
     const played = await first(db, "SELECT 1 FROM matches WHERE (participant_a = ?1 OR participant_b = ?1) AND status IN ('completed','in_progress','needs_resolution') LIMIT 1", sp.id);
     if (played) throw new HttpError(409, 'played', `${players.find((p) => p.id === sp.player_id)?.display_name} has already played on their own, so can't be moved into a team.`);
   }

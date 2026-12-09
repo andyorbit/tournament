@@ -685,8 +685,12 @@ function TeamJoinPanel({ d, onJoined, late }: { d: TournamentDetail; onJoined: (
   const [partner, setPartner] = useState('');
   const [name, setName] = useState('');
   const [busy, setBusy] = useState(false);
-  const teams = d.participants.filter((p) => p.status === 'active');
+  const entries = d.participants.filter((p) => p.status === 'active');
+  const teams = entries.filter((p) => p.members?.length);
+  // Players entered on their own (e.g. by invitation) who still need a partner.
+  const waiting = entries.filter((p) => !p.members?.length);
   const myTeam = teams.find((p) => p.isMe);
+  const iAmWaiting = waiting.some((p) => p.isMe);
   const taken = new Set(teams.flatMap((t) => (t.members ?? []).map((m) => m.player_id)));
   const myId = me?.user?.playerId;
   const canJoin = !!myId && me!.user!.role !== 'spectator';
@@ -709,6 +713,17 @@ function TeamJoinPanel({ d, onJoined, late }: { d: TournamentDetail; onJoined: (
         ))}
         {!teams.length && <span className="muted small">No teams yet — be the first pair.</span>}
       </div>
+      {waiting.length > 0 && (
+        <div className="row" style={{ marginBottom: '0.75rem', gap: '0.75rem' }}>
+          <span className="ui small muted">Looking for a partner:</span>
+          {waiting.map((p) => (
+            <span key={p.id} className="who">
+              <PartAvatar p={p} size={32} /> <span>{p.display_name}</span>
+            </span>
+          ))}
+        </div>
+      )}
+      {iAmWaiting && !myTeam && <div className="notice" style={{ marginBottom: '0.75rem' }}>You're entered and <strong>waiting for a partner</strong>. Pick one below, or the organiser will pair you.</div>}
       {myTeam ? (
         <div className="row">
           <div className="notice" style={{ flex: 1 }}>You're in <strong>{myTeam.display_name}</strong>. Fixtures appear here once the organiser generates them.</div>

@@ -314,7 +314,10 @@ export async function addMissingLeagueMatches(db: D1Database, actorId: string | 
   const stage = (await getStages(db, tid)).find((s) => s.type === 'round_robin');
   if (!stage) throw new HttpError(400, 'no_league', 'This tournament has no league stage');
   const sc = parseJson<LeagueStageConfig>(stage.config, null as never);
-  const parts = (await getParticipants(db, tid)).filter((p) => p.status === 'active').map((p) => p.id);
+  const tcfg = parseJson<TournamentConfig>((await first<{ config: string }>(db, 'SELECT config FROM tournaments WHERE id = ?', tid))!.config, null as never);
+  // In 2v2 events, players still waiting for a partner never get fixtures.
+  const unpaired = (tcfg.teamSize ?? 1) > 1 ? new Set((await all<{ id: string }>(db, "SELECT pa.id FROM participants pa JOIN players p ON p.id = pa.player_id WHERE pa.tournament_id = ? AND p.team_id IS NULL", tid)).map((r) => r.id)) : new Set<string>();
+  const parts = (await getParticipants(db, tid)).filter((p) => p.status === 'active' && !unpaired.has(p.id)).map((p) => p.id);
   const existing = await all<ExistingLeagueMatch>(db, 'SELECT round, sequence, participant_a a, participant_b b, status FROM matches WHERE stage_id = ?', stage.id);
   const missing = missingPairings(parts, existing, sc.encounters);
   if (!missing.length) return { created: 0, newRounds: 0 };
@@ -351,9 +354,12 @@ export async function addParticipant(
   }
   const existing = await first<{ id: string; status: string }>(db, 'SELECT id, status FROM participants WHERE tournament_id = ? AND player_id = ?', t.id, playerId);
   if (existing?.status === 'active') return { added: false, created: 0, newRounds: 0 };
+  // 2v2: someone joining alone (e.g. by invitation) is entered as "waiting for a partner".
+  // They get no fixtures; fixtures can't be generated until everyone is in a team.
+  let awaitingPartner = false;
   if ((parseJson<TournamentConfig>(t.config, null as never).teamSize ?? 1) > 1) {
     const pl = await first<{ team_id: string | null }>(db, 'SELECT team_id FROM players WHERE id = ?', playerId);
-    if (!pl?.team_id) throw new HttpError(400, 'team_event', 'This is a 2v2 tournament: players join as a team. Pair them with a partner instead.');
+    awaitingPartner = !pl?.team_id;
   }
   let raisedMax: number | undefined;
   if (late.participants + 1 > late.maxParticipants) {
@@ -365,7 +371,7 @@ export async function addParticipant(
   const count = await first<{ n: number }>(db, 'SELECT COUNT(*) n FROM participants WHERE tournament_id = ?', t.id);
   if (existing) await run(db, "UPDATE participants SET status = 'active', faction_id = COALESCE(?, faction_id) WHERE id = ?", factionId, existing.id);
   else await run(db, 'INSERT INTO participants (id,tournament_id,player_id,seed,faction_id) VALUES (?,?,?,?,?)', newId('pa_'), t.id, playerId, (count?.n ?? 0) + 1, factionId);
-  if (!late.leagueStarted) return { added: true, created: 0, newRounds: 0, raisedMax };
+  if (!late.leagueStarted || awaitingPartner) return { added: true, created: 0, newRounds: 0, raisedMax };
   const r = await addMissingLeagueMatches(db, actorId, t.id);
   const p = await first<{ display_name: string }>(db, 'SELECT display_name FROM players WHERE id = ?', playerId);
   await activity(db, { communityId: t.community_id, tournamentId: t.id, kind: 'late_entry', actorId, entityType: 'player', entityId: playerId, data: { name: p?.display_name, matches: r.created } });
