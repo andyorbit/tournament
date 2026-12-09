@@ -4,6 +4,7 @@ import type { AppEnv } from '../env';
 import { HttpError, all, body, first, hasRole, newId, nowIso, parseJson, requireRole, requireUser, run } from '../lib/util';
 import { requireView } from '../lib/access';
 import { rateLimit } from '../lib/rate';
+import { createTeam, dissolveTeam, teamMembers } from '../services/teams';
 import { audit, activity } from '../lib/audit';
 import { tournamentConfigSchema, themeSchema } from '../../shared/schemas';
 import type { BracketStageConfig, LeagueStageConfig, TournamentConfig } from '../../shared/engine/types';
@@ -96,6 +97,7 @@ tournaments.get('/:id', async (c) => {
     leagueStandings(c.env.DB, t.id),
     first<{ id: string; name: string; slug: string; terminology: string | null; theme: string | null; banner_media_id: string | null }>(c.env.DB, 'SELECT id, name, slug, terminology, theme, banner_media_id FROM games WHERE id = ?', t.game_id),
   ]);
+  const members = await teamMembers(c.env.DB, t.id);
   const covers = await all<{ entity_id: string; media_id: string }>(c.env.DB, "SELECT a.entity_id, a.media_id FROM attachments a JOIN media m ON m.id = a.media_id WHERE a.entity_type = 'match' AND a.featured = 1 AND m.status = 'ready' AND a.entity_id IN (SELECT id FROM matches WHERE tournament_id = ?)", t.id);
   const shotCounts = await all<{ entity_id: string; n: number }>(c.env.DB, "SELECT entity_id, COUNT(*) n FROM attachments WHERE entity_type = 'match' AND role = 'gallery' AND entity_id IN (SELECT id FROM matches WHERE tournament_id = ?) GROUP BY entity_id", t.id);
   const coverBy = new Map(covers.map((x) => [x.entity_id, x.media_id]));
@@ -117,7 +119,15 @@ tournaments.get('/:id', async (c) => {
     tournament: publicTournament(t, hasRole(u, 'admin')),
     game: game ? { ...game, terminology: { faction: 'Faction', hero: 'Hero', map: 'Map', ...parseJson(game.terminology, {}) }, theme: parseJson(game.theme, {}) } : null,
     stages: stages.map((s) => ({ ...s, config: parseJson(s.config, {}), state: parseJson(s.state, {}) })),
-    participants: participants.map((p) => ({ ...p, user_id: undefined, isMe: !!u && p.user_id === u.id })),
+    participants: participants.map((p) => {
+      const mem = members.filter((x) => x.participant_id === p.id);
+      return {
+        ...p,
+        user_id: undefined,
+        isMe: !!u && (p.user_id === u.id || mem.some((x) => x.user_id === u.id)),
+        members: mem.length ? mem.map(({ user_id: _u, participant_id: _p, ...x }) => x) : undefined,
+      };
+    }),
     matches: matches.map((m) => ({ ...m, cover_media_id: m.cover_media_id ?? coverBy.get(m.id) ?? null, screenshots: shotsBy.get(m.id) ?? 0 })),
     standings: standings ? { stageId: standings.stage.id, qualifyCount: standings.cfg.qualifyCount, rows: standings.rows.map(({ participant: _p, ...r }) => r) } : null,
     bracket,
@@ -322,6 +332,12 @@ tournaments.put('/:id/rules', async (c) => {
     stmts.push(c.env.DB.prepare('UPDATE stages SET config = ?, name = ? WHERE tournament_id = ? AND key = ?').bind(JSON.stringify(s), s.name, t.id, s.key));
     if (s.type === 'bracket') stmts.push(c.env.DB.prepare("UPDATE matches SET best_of = CASE WHEN bracket_key = 'F' THEN ? WHEN bracket_key LIKE 'SF-%' THEN ? ELSE ? END WHERE stage_id = (SELECT id FROM stages WHERE tournament_id = ? AND key = ?) AND status NOT IN ('completed')").bind(s.finalBestOf, s.semiBestOf, s.bestOf, t.id, s.key));
     if (s.type === 'round_robin') stmts.push(c.env.DB.prepare("UPDATE matches SET best_of = ? WHERE stage_id = (SELECT id FROM stages WHERE tournament_id = ? AND key = ?) AND status NOT IN ('completed')").bind(s.bestOf, t.id, s.key));
+    // Switching between rounds and an open pool only relabels fixtures; results are untouched.
+    const oldS = old.stages.find((x) => x.key === s.key);
+    if (s.type === 'round_robin' && oldS?.type === 'round_robin' && !!oldS.flat !== !!s.flat)
+      stmts.push(
+        c.env.DB.prepare(`UPDATE matches SET round_label = ${s.flat ? "'League match'" : "'Round ' || round"} WHERE stage_id = (SELECT id FROM stages WHERE tournament_id = ? AND key = ?)`).bind(t.id, s.key),
+      );
   }
   if (!completed?.n) for (const s of b.config.stages) stmts.push(c.env.DB.prepare('INSERT OR IGNORE INTO stages (id,tournament_id,key,name,type,sort_order,config) VALUES (?,?,?,?,?,?,?)').bind(newId('st_'), t.id, s.key, s.name, s.type, b.config.stages.indexOf(s), JSON.stringify(s)));
   await c.env.DB.batch(stmts);
@@ -365,7 +381,7 @@ tournaments.post('/:id/duplicate', async (c) => {
 
 // ---- Participants ----
 tournaments.post('/:id/participants', async (c) => {
-  const u = requireRole(c, 'admin');
+  const u = requireRole(c, 'moderator');
   const t = await getTournament(c.env.DB, u.communityId, c.req.param('id'));
   const b = await body(c, z.object({ playerId: z.string().max(40), factionId: z.string().max(40).nullish(), overrideCutoff: z.boolean().optional() }));
   const p = await first(c.env.DB, 'SELECT 1 FROM players WHERE id = ? AND community_id = ?', b.playerId, u.communityId);
@@ -373,6 +389,26 @@ tournaments.post('/:id/participants', async (c) => {
   const r = await addParticipant(c.env.DB, u.id, t, b.playerId, b.factionId ?? null, { overrideCutoff: b.overrideCutoff });
   await audit(c.env.DB, u.communityId, u.id, 'participant.add', 'tournament', t.id, undefined, { ...b, ...r });
   return c.json({ ok: true, ...r });
+});
+
+/** 2v2: form a team. Players pick a partner for themselves; staff can pair any two players. */
+tournaments.post('/:id/teams', async (c) => {
+  const u = requireUser(c);
+  if (u.role === 'spectator') throw new HttpError(403, 'forbidden', 'Spectators cannot join tournaments');
+  const t = await getTournament(c.env.DB, u.communityId, c.req.param('id'));
+  const b = await body(c, z.object({ partnerId: z.string().max(40), playerId: z.string().max(40).optional(), name: z.string().trim().max(40).nullish(), overrideCutoff: z.boolean().optional() }));
+  const staff = hasRole(u, 'moderator');
+  const a = b.playerId && staff ? b.playerId : u.playerId;
+  if (!a) throw new HttpError(400, 'no_player', 'You need a player profile to join');
+  if (!staff) await rateLimit(c, 'team-create', 5, 3600);
+  return c.json({ ok: true, ...(await createTeam(c.env.DB, u, t, a, b.partnerId, { name: b.name, staff, overrideCutoff: staff && b.overrideCutoff })) });
+});
+
+tournaments.delete('/:id/teams/:pid', async (c) => {
+  const u = requireUser(c);
+  const t = await getTournament(c.env.DB, u.communityId, c.req.param('id'));
+  await dissolveTeam(c.env.DB, u, t, c.req.param('pid'), hasRole(u, 'moderator'));
+  return c.json({ ok: true });
 });
 
 /** What adding a player now would do (late entry). */

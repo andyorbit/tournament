@@ -26,6 +26,8 @@ export interface LeagueStageConfig {
   timeLimitIsDraw: boolean;
   qualifyCount: number;
   adminOrder?: string[]; // participant ids, used by the admin_order tiebreaker
+  /** Open pool: no rounds, every fixture can be played whenever both players are free. */
+  flat?: boolean;
 }
 
 export type BracketFormat = 'wildcard_six' | 'top_two_bye' | 'single_elimination';

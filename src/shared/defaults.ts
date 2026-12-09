@@ -11,6 +11,7 @@ export const DEFAULT_LEAGUE: LeagueStageConfig = {
   maxDurationMinutes: 30,
   timeLimitIsDraw: true,
   qualifyCount: 6,
+  flat: true,
 };
 
 export const DEFAULT_PLAYOFFS: BracketStageConfig = {

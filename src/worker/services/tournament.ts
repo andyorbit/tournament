@@ -205,6 +205,11 @@ export function validateConfig(cfg: TournamentConfig, participantCount?: number)
   if (errs.length) throw new HttpError(400, 'invalid_config', errs.join(' '), errs);
 }
 
+/** Round label for a league match; open-pool leagues have no rounds. */
+export function leagueLabel(sc: LeagueStageConfig, round: number) {
+  return sc.flat ? 'League match' : `Round ${round}`;
+}
+
 function roomName(cfg: { rooms?: { name: string }[] } | null, seq: number) {
   const rooms = cfg?.rooms ?? [];
   if (rooms.length) return rooms[(seq - 1) % rooms.length].name;
@@ -250,7 +255,7 @@ export async function generateLeague(db: D1Database, user: SessionUser, tid: str
     stmts.push(
       db
         .prepare('INSERT INTO matches (id,tournament_id,stage_id,round,round_label,sequence,participant_a,participant_b,best_of,status,room) VALUES (?,?,?,?,?,?,?,?,?,?,?)')
-        .bind(newId('m_'), tid, stage.id, p.round, `Round ${p.round}`, p.sequence, p.a, p.b, sc.bestOf, 'pending', roomName(discord, p.sequence)),
+        .bind(newId('m_'), tid, stage.id, p.round, leagueLabel(sc, p.round), p.sequence, p.a, p.b, sc.bestOf, 'pending', sc.flat ? null : roomName(discord, p.sequence)),
     );
   }
   stmts.push(db.prepare("UPDATE stages SET status = 'active' WHERE id = ?").bind(stage.id));
@@ -314,7 +319,7 @@ export async function addMissingLeagueMatches(db: D1Database, actorId: string | 
     placed.map((p) =>
       db
         .prepare('INSERT INTO matches (id,tournament_id,stage_id,round,round_label,sequence,participant_a,participant_b,best_of,status,room) VALUES (?,?,?,?,?,?,?,?,?,?,?)')
-        .bind(newId('m_'), tid, stage.id, p.round, `Round ${p.round}`, p.sequence, p.a, p.b, sc.bestOf, 'pending', roomName(discord, p.sequence)),
+        .bind(newId('m_'), tid, stage.id, p.round, leagueLabel(sc, p.round), p.sequence, p.a, p.b, sc.bestOf, 'pending', sc.flat ? null : roomName(discord, p.sequence)),
     ),
   );
   const newRounds = new Set(placed.filter((p) => p.round > lastRound).map((p) => p.round)).size;
@@ -498,7 +503,14 @@ export interface ResultInput {
 export async function canActOnMatch(db: D1Database, user: SessionUser, m: MatchRow): Promise<boolean> {
   if (['owner', 'admin', 'moderator'].includes(user.role)) return true;
   if (!user.playerId || user.role === 'spectator') return false;
-  const p = await first<{ n: number }>(db, 'SELECT COUNT(*) n FROM participants WHERE id IN (?,?) AND player_id = ?', m.participant_a, m.participant_b, user.playerId);
+  const p = await first<{ n: number }>(
+    db,
+    `SELECT COUNT(*) n FROM participants WHERE id IN (?,?) AND (player_id = ?3
+       OR player_id IN (SELECT pl.id FROM players pl JOIN team_members tm ON tm.team_id = pl.team_id WHERE tm.player_id = ?3))`,
+    m.participant_a,
+    m.participant_b,
+    user.playerId,
+  );
   return !!p && p.n > 0;
 }
 

@@ -1,11 +1,11 @@
 import { useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { mediaUrl, useApi } from '../lib/api';
+import { mediaUrl, put, useApi } from '../lib/api';
 import { useApp } from '../lib/app';
 import { artUrl } from '../lib/theme';
 import { fmtDate } from '../lib/format';
 import { Avatar, Crumbs, Empty, ErrorState, FormGuide, Icon, Loading, Markdown, SectionTitle, Sigil } from '../components/ui';
-import { Gallery, Uploader } from '../components/media';
+import { Gallery, ImageCropper, Uploader, uploadBlob } from '../components/media';
 import type { MediaItem } from '../lib/types';
 
 interface PlayerRow {
@@ -24,36 +24,39 @@ interface PlayerRow {
 
 export function PlayersList() {
   const { data, error, loading, reload } = useApi<{ players: PlayerRow[] }>('/api/players');
+  const { site } = useApp();
   if (loading) return <Loading />;
   if (error) return <ErrorState error={error} retry={reload} />;
   return (
     <div className="shell page stack">
       <h1>Commanders</h1>
       {!data!.players.length && <Empty title="No players yet" />}
-      <div className="grid grid-cards">
+      <div className="portrait-grid">
         {data!.players.map((p) => (
-          <Link key={p.id} to={`/players/${p.id}`} className="plate" style={{ display: 'block', color: 'var(--text)', textDecoration: 'none' }}>
-            <div className="row nowrap">
-              <Avatar mediaId={p.avatar_media_id} name={p.display_name} size={64} ring={p.faction_colour} />
-              <div style={{ minWidth: 0 }}>
-                <h3 style={{ margin: 0 }}>{p.display_name}</h3>
-                <div className="row small muted" style={{ gap: 6 }}>
-                  {p.faction_name && <Sigil preset={p.faction_preset} colour={p.faction_colour} size={14} />} {p.faction_name ?? 'No preferred faction'}
-                </div>
-                {p.army_name && <div className="small muted">{p.army_name}</div>}
-              </div>
-            </div>
-            <div className="row between" style={{ marginTop: '0.75rem' }}>
-              <span className="num">
-                <span className="gold">{p.record.w}</span>W · {p.record.d}D · {p.record.l}L
-              </span>
+          <Link key={p.id} to={`/players/${p.id}`} className="portrait" style={{ ['--ring' as string]: p.faction_colour ?? undefined }}>
+            <img className="pic" src={p.avatar_media_id ? mediaUrl(p.avatar_media_id, 'medium')! : artUrl(site?.theme.defaultAvatar ?? 'art:avatar')} alt="" loading="lazy" />
+            <span className="shade" />
+            <span className="bar" />
+            <span className="tags">
               {p.titles > 0 && (
                 <span className="badge gold">
-                  <Icon name="crown" size={12} /> {p.titles} title{p.titles > 1 ? 's' : ''}
+                  <Icon name="crown" size={12} /> {p.titles}
                 </span>
               )}
               {!p.registered && <span className="badge">Not yet joined</span>}
-            </div>
+            </span>
+            <span className="info">
+              <h3>{p.display_name}</h3>
+              <span className="meta">
+                {p.faction_name && <Sigil preset={p.faction_preset} colour={p.faction_colour} size={14} />} {p.faction_name ?? 'No preferred faction'}
+              </span>
+              <span className="rec">
+                <span className="num">
+                  <span className="gold">{p.record.w}</span>W · {p.record.d}D · {p.record.l}L
+                </span>
+                {p.army_name && <span className="small muted" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '55%' }}>{p.army_name}</span>}
+              </span>
+            </span>
           </Link>
         ))}
       </div>
@@ -104,10 +107,12 @@ export function PlayerPage() {
   const { id } = useParams();
   const [game, setGame] = useState('');
   const q = useApi<PlayerData>(`/api/players/${id}${game ? `?game=${game}` : ''}`);
-  const { site } = useApp();
+  const { site, isRole, toast } = useApp();
+  const [crop, setCrop] = useState(false);
   if (q.loading && !q.data) return <Loading />;
   if (q.error || !q.data) return <ErrorState error={q.error} retry={q.reload} />;
   const { player: p, stats: s } = q.data;
+  const staff = isRole('moderator') && !p.isSelf;
   return (
     <>
       <section className="hero small" style={{ minHeight: 280 }}>
@@ -115,7 +120,28 @@ export function PlayerPage() {
         <div className="shell">
           <Crumbs items={[{ to: '/players', label: 'Players' }, { label: p.display_name }]} />
           <div className="row nowrap" style={{ gap: '1.25rem', alignItems: 'flex-end' }}>
-            <Avatar mediaId={p.avatar_media_id} name={p.display_name} size={120} />
+            <div className="stack-sm" style={{ alignItems: 'center' }}>
+              <Avatar mediaId={p.avatar_media_id} name={p.display_name} size={180} />
+              {staff && (
+                <div className="row" style={{ gap: 6 }}>
+                  <button className="btn sm" onClick={() => setCrop(true)}>
+                    {p.avatar_media_id ? 'Change portrait' : 'Upload portrait'}
+                  </button>
+                  {p.avatar_media_id && (
+                    <button
+                      className="btn sm ghost"
+                      onClick={async () => {
+                        if (!window.confirm(`Remove ${p.display_name}'s portrait?`)) return;
+                        await put(`/api/players/${p.id}`, { avatarMediaId: null }).catch((e) => toast((e as Error).message, 'error'));
+                        q.reload();
+                      }}
+                    >
+                      Remove
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
             <div style={{ minWidth: 0 }}>
               <h1 style={{ margin: 0 }}>{p.display_name}</h1>
               <div className="row small muted">
@@ -296,6 +322,24 @@ export function PlayerPage() {
           </aside>
         </div>
       </div>
+      {crop && (
+        <ImageCropper
+          title={`${p.display_name}'s portrait`}
+          aspect={1}
+          outW={512}
+          onCancel={() => setCrop(false)}
+          onSave={async (blob, w, h) => {
+            try {
+              await uploadBlob(blob, 'avatar.webp', 'player', p.id, 'avatar', w, h);
+              toast('Portrait updated');
+              setCrop(false);
+              q.reload();
+            } catch (e) {
+              toast((e as Error).message, 'error');
+            }
+          }}
+        />
+      )}
     </>
   );
 }

@@ -75,7 +75,11 @@ async function assertCanAttach(c: Context<AppEnv>, u: SessionUser, entityType: s
       return m.tournament_id;
     }
     case 'player':
-      if (entityId !== u.playerId && !hasRole(u, 'admin')) throw new HttpError(403, 'forbidden', 'You can only change your own profile');
+      if (entityId !== u.playerId) {
+        // Moderators and admins can set pictures for other players in their own community.
+        if (!hasRole(u, 'moderator')) throw new HttpError(403, 'forbidden', 'You can only change your own profile');
+        if (!(await first(db, 'SELECT 1 FROM players WHERE id = ? AND community_id = ?', entityId, u.communityId))) throw new HttpError(404, 'not_found', 'Player not found');
+      }
       return null;
     case 'post': {
       const p = await first<{ author_id: string }>(db, 'SELECT author_id FROM posts WHERE id = ?', entityId);

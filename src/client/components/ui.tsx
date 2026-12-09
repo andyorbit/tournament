@@ -104,12 +104,31 @@ export function Avatar({ mediaId, name, size = 40, ring }: { mediaId?: string | 
   );
 }
 
-export function PlayerChip({ p, size = 32, link = true, sub }: { p: Pick<Participant, 'player_id' | 'display_name' | 'avatar_media_id' | 'faction_name' | 'faction_preset' | 'faction_colour'> | null | undefined; size?: number; link?: boolean; sub?: ReactNode }) {
+/** A participant's picture: their portrait, or for a 2v2 team both players' portraits overlapping. */
+export function PartAvatar({ p, size = 40 }: { p: Pick<Participant, 'avatar_media_id' | 'display_name' | 'faction_colour' | 'members'> | null | undefined; size?: number }) {
+  const m = p?.members;
+  if (!m?.length) return <Avatar mediaId={p?.avatar_media_id} name={p?.display_name} size={size} ring={p?.faction_colour} />;
+  const s = Math.round(size * 0.74);
+  return (
+    <span className="team-avatar" style={{ width: size, height: size }} title={m.map((x) => x.display_name).join(' & ')}>
+      <span style={{ left: 0, top: 0 }}>
+        <Avatar mediaId={m[0].avatar_media_id} name={m[0].display_name} size={s} ring={m[0].faction_colour} />
+      </span>
+      {m[1] && (
+        <span style={{ right: 0, bottom: 0 }}>
+          <Avatar mediaId={m[1].avatar_media_id} name={m[1].display_name} size={s} ring={m[1].faction_colour} />
+        </span>
+      )}
+    </span>
+  );
+}
+
+export function PlayerChip({ p, size = 40, link = true, sub }: { p: Pick<Participant, 'player_id' | 'display_name' | 'avatar_media_id' | 'faction_name' | 'faction_preset' | 'faction_colour' | 'members'> | null | undefined; size?: number; link?: boolean; sub?: ReactNode }) {
   if (!p) return <span className="muted">To be decided</span>;
   const name = link ? <Link to={`/players/${p.player_id}`}>{p.display_name}</Link> : p.display_name;
   return (
     <span className="who">
-      <Avatar mediaId={p.avatar_media_id} name={p.display_name} size={size} ring={p.faction_colour} />
+      <PartAvatar p={p} size={size} />
       <span style={{ minWidth: 0 }}>
         <span className="row nowrap" style={{ gap: '0.35rem' }}>
           <span className="name">{name}</span>
@@ -369,7 +388,7 @@ export function MatchCard({ m, byId }: { m: Match; byId: Map<string, Participant
   return (
     <Link to={`/matches/${m.id}`} className={`mcard ${m.status === 'in_progress' ? 'live' : ''} ${mine ? 'mine' : ''}`} aria-label={label}>
       <span className={`side a ${cls(m.participant_a)}`}>
-        <Avatar mediaId={a?.avatar_media_id} name={a?.display_name} size={30} ring={a?.faction_colour} />
+        <PartAvatar p={a} size={44} />
         <span className="nm">{a?.display_name ?? 'TBD'}</span>
         {a?.faction_preset && <Sigil preset={a.faction_preset} colour={a.faction_colour} size={14} />}
       </span>
@@ -378,7 +397,7 @@ export function MatchCard({ m, byId }: { m: Match; byId: Map<string, Participant
         <div className="when">{m.status === 'in_progress' ? <span className="badge live">Live</span> : done ? (m.completed_at ? fmtDate(m.completed_at, { day: 'numeric', month: 'short' }) : 'Final') : m.scheduled_at ? `${fmtDate(m.scheduled_at, { weekday: 'short', day: 'numeric' })} ${fmtTime(m.scheduled_at)}` : m.round_label ?? ''}</div>
       </span>
       <span className={`side b ${cls(m.participant_b)}`}>
-        <Avatar mediaId={b?.avatar_media_id} name={b?.display_name} size={30} ring={b?.faction_colour} />
+        <PartAvatar p={b} size={44} />
         <span className="nm">{b?.display_name ?? 'TBD'}</span>
         {b?.faction_preset && <Sigil preset={b.faction_preset} colour={b.faction_colour} size={14} />}
       </span>

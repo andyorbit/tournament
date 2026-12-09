@@ -15,7 +15,7 @@ export default function Admin() {
   if (!isRole('moderator')) return <div className="shell state"><h2>Not permitted</h2><p>Administration is for organisers.</p></div>;
   const links: [string, string, boolean][] = [
     ['/admin', 'Overview', true],
-    ['/admin/tournaments', 'Tournaments', isRole('admin')],
+    ['/admin/tournaments', 'Tournaments', isRole('moderator')],
     ['/admin/games', 'Games', isRole('admin')],
     ['/admin/people', 'Players & access', isRole('admin')],
     ['/admin/media', 'Media library', isRole('admin')],

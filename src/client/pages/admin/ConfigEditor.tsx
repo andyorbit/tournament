@@ -97,7 +97,14 @@ export function ConfigEditor({ value, onChange, advanced }: { value: TournamentC
             <input id="cc" type="number" min={1} max={32} value={value.concurrency} onChange={(e) => set({ concurrency: num(e.target.value) })} />
           </div>
           <div className="field">
-            <label htmlFor="mp">Maximum participants</label>
+            <label htmlFor="mt">Match type</label>
+            <select id="mt" value={value.teamSize > 1 ? '2v2' : '1v1'} onChange={(e) => set(e.target.value === '2v2' ? { matchType: '2v2', teamSize: 2 } : { matchType: '1v1', teamSize: 1 })}>
+              <option value="1v1">1v1: players compete alone</option>
+              <option value="2v2">2v2: players pick a partner and compete as a team</option>
+            </select>
+          </div>
+          <div className="field">
+            <label htmlFor="mp">{value.teamSize > 1 ? 'Maximum teams' : 'Maximum participants'}</label>
             <input id="mp" type="number" min={2} max={256} value={value.maxParticipants} onChange={(e) => set({ maxParticipants: num(e.target.value) })} />
           </div>
           <div className="field">
@@ -174,6 +181,13 @@ function LeagueEditor({ s, onChange, advanced }: { s: LeagueStageConfig; onChang
         <div className="field">
           <label htmlFor="ln">Stage name</label>
           <input id="ln" type="text" value={s.name} onChange={(e) => onChange({ name: e.target.value })} />
+        </div>
+        <div className="field">
+          <label htmlFor="lflat">Fixture order</label>
+          <select id="lflat" value={s.flat ? 'open' : 'rounds'} onChange={(e) => onChange({ flat: e.target.value === 'open' })}>
+            <option value="open">Open pool: play any fixture whenever both players are free</option>
+            <option value="rounds">Rounds: fixtures grouped into rounds</option>
+          </select>
         </div>
         <div className="field">
           <label htmlFor="enc">Times each pair meets</label>

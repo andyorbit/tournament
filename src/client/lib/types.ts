@@ -39,6 +39,17 @@ export interface Participant {
   faction_preset: string | null;
   faction_icon_media_id: string | null;
   isMe?: boolean;
+  /** 2v2: the team's players. */
+  members?: TeamMember[];
+}
+
+export interface TeamMember {
+  player_id: string;
+  display_name: string;
+  avatar_media_id: string | null;
+  faction_name: string | null;
+  faction_colour: string | null;
+  faction_preset: string | null;
 }
 
 export interface Match {

@@ -26,6 +26,7 @@ export const leagueSchema = z.object({
   timeLimitIsDraw: z.boolean(),
   qualifyCount: z.number().int().min(0).max(256),
   adminOrder: z.array(z.string()).optional(),
+  flat: z.boolean().optional(),
 });
 
 export const bracketSchema = z.object({

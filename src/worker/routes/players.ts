@@ -21,7 +21,7 @@ players.get('/', async (c) => {
     `SELECT ${PUBLIC_FIELDS}, f.name faction_name, f.colour faction_colour, f.icon_preset faction_preset, us.role,
        (SELECT COUNT(*) FROM tournaments t JOIN participants pa ON pa.id = t.champion_participant_id WHERE pa.player_id = p.id AND t.is_sandbox = 0) titles
        FROM players p LEFT JOIN factions f ON f.id = p.preferred_faction_id LEFT JOIN users us ON us.id = p.user_id
-      WHERE p.community_id = ? AND p.anonymised = 0 ORDER BY p.display_name`,
+      WHERE p.community_id = ? AND p.anonymised = 0 AND p.team_id IS NULL ORDER BY p.display_name`,
     c.get('communityId'),
   );
   const visible = rows.filter((r) => (u ? true : r.visibility === 'public'));
@@ -160,7 +160,7 @@ players.post('/me/discord-avatar', async (c) => {
 
 // ---- Admin player management ----
 players.post('/', async (c) => {
-  const u = requireRole(c, 'admin');
+  const u = requireRole(c, 'moderator');
   const b = await body(c, z.object({ displayName: z.string().trim().min(1).max(40), preferredFactionId: z.string().max(40).nullish() }));
   const id = newId('p_');
   await run(c.env.DB, 'INSERT INTO players (id, community_id, display_name, preferred_faction_id) VALUES (?,?,?,?)', id, u.communityId, b.displayName, b.preferredFactionId ?? null);
@@ -169,8 +169,12 @@ players.post('/', async (c) => {
 });
 
 players.put('/:id', async (c) => {
-  const u = requireRole(c, 'admin');
+  const u = requireRole(c, 'moderator');
   const b = await body(c, profileInput);
+  for (const mid of [b.avatarMediaId, b.bannerMediaId]) {
+    if (mid && !(await first(c.env.DB, "SELECT 1 FROM media WHERE id = ? AND community_id = ? AND status = 'ready' AND category = 'image'", mid, u.communityId)))
+      throw new HttpError(400, 'validation', 'Unknown image');
+  }
   const p = await first<{ id: string; user_id: string | null }>(c.env.DB, 'SELECT id, user_id FROM players WHERE id = ? AND community_id = ?', c.req.param('id'), u.communityId);
   if (!p) throw new HttpError(404, 'not_found', 'Player not found');
   await updateProfile(c.env.DB, p.id, { ...b, timezone: undefined }, null);
@@ -184,6 +188,10 @@ export const me = new Hono<AppEnv>();
 me.get('/dashboard', async (c) => {
   const u = requireUser(c);
   if (!u.playerId) return c.json({ next: null, outstanding: [], tournaments: [] });
+  // "Me" includes any 2v2 teams I'm in.
+  const teamIds = (await all<{ id: string }>(c.env.DB, 'SELECT pl.id FROM players pl JOIN team_members tm ON tm.team_id = pl.team_id WHERE tm.player_id = ?', u.playerId)).map((r) => r.id);
+  const myIds = [u.playerId, ...teamIds];
+  const inList = myIds.map(() => '?').join(',');
   const outstanding = await all<Record<string, unknown> & { id: string; tournament_id: string; scheduled_at: string | null; participant_a: string; participant_b: string }>(
     c.env.DB,
     `SELECT m.*, t.name tournament_name, t.slug tournament_slug, t.discord, s.config stage_config,
@@ -194,13 +202,13 @@ me.get('/dashboard', async (c) => {
        JOIN participants pa ON pa.id = m.participant_a JOIN participants pb ON pb.id = m.participant_b
        JOIN players p1 ON p1.id = pa.player_id JOIN players p2 ON p2.id = pb.player_id
        LEFT JOIN factions f1 ON f1.id = pa.faction_id LEFT JOIN factions f2 ON f2.id = pb.faction_id
-      WHERE (pa.player_id = ? OR pb.player_id = ?) AND m.status IN ('pending','scheduled','in_progress','needs_resolution')
+      WHERE (pa.player_id IN (${inList}) OR pb.player_id IN (${inList})) AND m.status IN ('pending','scheduled','in_progress','needs_resolution')
       ORDER BY m.status = 'in_progress' DESC, m.scheduled_at IS NULL, m.scheduled_at, m.round, m.sequence`,
-    u.playerId,
-    u.playerId,
+    ...myIds,
+    ...myIds,
   );
   const statuses = await all<{ tournament_id: string; player_id: string; state: string; match_id: string | null }>(c.env.DB, 'SELECT tournament_id, player_id, state, match_id FROM player_status WHERE tournament_id IN (SELECT DISTINCT tournament_id FROM participants WHERE player_id = ?)', u.playerId);
-  const myTournaments = await all<{ id: string; slug: string; name: string; status: string; participant_id: string }>(c.env.DB, "SELECT t.id, t.slug, t.name, t.status, pa.id participant_id FROM participants pa JOIN tournaments t ON t.id = pa.tournament_id WHERE pa.player_id = ? AND pa.status = 'active' AND t.deleted_at IS NULL AND t.is_sandbox = 0 AND t.status NOT IN ('archived','cancelled','draft') ORDER BY t.created_at DESC", u.playerId);
+  const myTournaments = await all<{ id: string; slug: string; name: string; status: string; participant_id: string }>(c.env.DB, `SELECT t.id, t.slug, t.name, t.status, pa.id participant_id FROM participants pa JOIN tournaments t ON t.id = pa.tournament_id WHERE pa.player_id IN (${inList}) AND pa.status = 'active' AND t.deleted_at IS NULL AND t.is_sandbox = 0 AND t.status NOT IN ('archived','cancelled','draft') ORDER BY t.created_at DESC`, ...myIds);
   const positions = [];
   for (const t of myTournaments) {
     const st = await leagueStandings(c.env.DB, t.id);
@@ -219,7 +227,7 @@ me.get('/dashboard', async (c) => {
   const shots = await all(c.env.DB, "SELECT md.id, md.width, md.height, md.alt_text, md.caption, md.variants, a.entity_id match_id FROM attachments a JOIN media md ON md.id = a.media_id WHERE a.role = 'gallery' AND md.category = 'image' AND md.status = 'ready' AND md.community_id = ? ORDER BY md.created_at DESC LIMIT 8", u.communityId);
   const decorate = (m: (typeof outstanding)[number]) => {
     const discord = parseJson<{ rooms?: { name: string; url?: string }[]; guildUrl?: string }>(m.discord as string, {});
-    const mine = m.a_player === u.playerId ? 'a' : 'b';
+    const mine = myIds.includes(m.a_player as string) ? 'a' : 'b';
     return {
       ...m,
       discord: undefined,

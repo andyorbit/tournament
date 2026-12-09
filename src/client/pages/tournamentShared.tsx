@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import { useApi, mediaUrl } from '../lib/api';
 import { useApp } from '../lib/app';
 import type { Match, Participant, TournamentDetail } from '../lib/types';
-import { Avatar, FormGuide, Sigil, scoreLine } from '../components/ui';
+import { Avatar, FormGuide, PartAvatar, Sigil, scoreLine } from '../components/ui';
 import type { StandingRow } from '../../shared/engine/standings';
 import type { SlotSource } from '../../shared/engine/types';
 import { artUrl, mergeTheme } from '../lib/theme';
@@ -153,7 +153,7 @@ export function Bracket({ d, byId }: { d: TournamentDetail; byId: Map<string, Pa
     const games = m && (id === m.participant_a ? m.games_a : m.games_b);
     return (
       <div className={`bslot ${cls}`}>
-        {p ? <Avatar mediaId={p.avatar_media_id} name={p.display_name} size={28} ring={p.faction_colour} /> : <span style={{ width: 28 }} />}
+        {p ? <PartAvatar p={p} size={44} /> : <span style={{ width: 44 }} />}
         <span className="nm">
           {p ? p.display_name : slotLabel(src, d)}
           {p && wildcard === id && m && src.kind === 'pool' ? <span className="tiny wildcard-tag"> · Wildcard</span> : null}
@@ -253,14 +253,14 @@ function BracketListRow({ m, byId }: { m: Match; byId: Map<string, Participant> 
   return (
     <Link to={`/matches/${m.id}`} className="mcard">
       <span className={`side a ${m.winner ? (m.winner === m.participant_a ? 'won' : 'lost') : ''}`}>
-        <Avatar mediaId={a?.avatar_media_id} name={a?.display_name} size={28} />
+        <PartAvatar p={a} size={38} />
         <span className="nm">{a?.display_name ?? 'TBD'}</span>
       </span>
       <span className="mid">
         <div className="sc">{scoreLine(m)}</div>
       </span>
       <span className={`side b ${m.winner ? (m.winner === m.participant_b ? 'won' : 'lost') : ''}`}>
-        <Avatar mediaId={b?.avatar_media_id} name={b?.display_name} size={28} />
+        <PartAvatar p={b} size={38} />
         <span className="nm">{b?.display_name ?? 'TBD'}</span>
       </span>
     </Link>

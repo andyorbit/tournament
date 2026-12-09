@@ -3,8 +3,9 @@ import { ApiError } from '../../lib/api';
 import { useApp } from '../../lib/app';
 import { artUrl, mergeTheme } from '../../lib/theme';
 import { heroArt } from '../tournamentShared';
-import { SectionTitle } from '../../components/ui';
-import { canvasToPng, drawCard, PLAYER_PALETTE, type CardGroup, type CardSpec, type CardTile } from '../../lib/discordCard';
+import { SectionTitle, Sigil } from '../../components/ui';
+import { mediaUrl } from '../../lib/api';
+import { canvasToPng, drawCard, PLAYER_PALETTE, svgToDataUrl, type CardFaction, type CardGroup, type CardSide, type CardSpec, type CardTile } from '../../lib/discordCard';
 import type { Match, Participant, TournamentDetail } from '../../lib/types';
 
 type Kind = 'fixtures' | 'results' | 'standings' | 'playoffs';
@@ -31,6 +32,10 @@ interface Options {
   footerRight: string;
   message: string;
   channel: 'announceWebhook' | 'resultsWebhook';
+  /** Open-pool leagues: which fixtures to show, and how many recent results. */
+  showPlayed: boolean;
+  showOpen: boolean;
+  recent: number;
 }
 
 const played = (m: Match) => m.status === 'completed';
@@ -61,6 +66,20 @@ export function DiscordPostPanel({ d }: { d: TournamentDetail }) {
   const league = useMemo(() => d.matches.filter((m) => m.stage_id === leagueStage?.id && m.status !== 'cancelled'), [d.matches, leagueStage]);
   const playoffs = useMemo(() => d.matches.filter((m) => m.stage_id === bracketStage?.id), [d.matches, bracketStage]);
   const roundNos = useMemo(() => [...new Set(league.map((m) => m.round))].sort((a, b) => a - b), [league]);
+  const flat = !!(leagueStage?.config as { flat?: boolean } | undefined)?.flat;
+
+  // Faction emblems: uploaded icons, or the built-in sigils rendered off-screen and turned into images.
+  const sigilBox = useRef<HTMLDivElement>(null);
+  const [sigils, setSigils] = useState<Record<string, string>>({});
+  const sigilKeys = useMemo(() => [...new Set(d.participants.filter((p) => p.faction_name && !p.faction_icon_media_id).map((p) => `${p.faction_preset ?? ''}|${p.faction_colour ?? '#c9a24a'}`))], [d.participants]);
+  useEffect(() => {
+    const out: Record<string, string> = {};
+    sigilBox.current?.querySelectorAll<HTMLElement>('[data-k]').forEach((el) => {
+      const svg = el.querySelector('svg');
+      if (svg) out[el.dataset.k!] = svgToDataUrl(svg);
+    });
+    setSigils(out);
+  }, [sigilKeys]);
   const total = league.length;
   const done = league.filter(played).length;
 
@@ -71,7 +90,17 @@ export function DiscordPostPanel({ d }: { d: TournamentDetail }) {
     return map;
   }, [d.participants]);
   const byId = useMemo(() => new Map<string, Participant>(d.participants.map((p) => [p.id, p])), [d.participants]);
-  const side = (id: string | null) => ({ name: id ? byId.get(id)?.display_name ?? '?' : 'TBD', colour: id ? colourOf.get(id) ?? '#888' : '#555' });
+  const factionOf = (p: Participant | undefined): CardFaction | null =>
+    p?.faction_name
+      ? { name: p.faction_name, colour: p.faction_colour ?? '#c9a24a', icon: p.faction_icon_media_id ? mediaUrl(p.faction_icon_media_id, 'thumb') : sigils[`${p.faction_preset ?? ''}|${p.faction_colour ?? '#c9a24a'}`] ?? null }
+      : null;
+  const membersOf = (p: Participant | undefined) =>
+    p?.members?.map((m, i) => ({ name: m.display_name, colour: m.faction_colour ?? PLAYER_PALETTE[i], avatar: m.avatar_media_id ? mediaUrl(m.avatar_media_id, 'medium') : null })) ?? null;
+  const avatarOf = (p: Participant | undefined) => (p?.avatar_media_id ? mediaUrl(p.avatar_media_id, 'medium') : null);
+  const side = (id: string | null): CardSide => {
+    const p = id ? byId.get(id) : undefined;
+    return { name: id ? p?.display_name ?? '?' : 'TBD', colour: id ? colourOf.get(id) ?? '#888' : '#555', avatar: avatarOf(p), faction: factionOf(p), members: membersOf(p) };
+  };
 
   const tzLabel = tz === 'Europe/London' ? 'UK' : tz.split('/').pop()!.replace(/_/g, ' ');
   const when = (iso: string | null) =>
@@ -97,13 +126,19 @@ export function DiscordPostPanel({ d }: { d: TournamentDetail }) {
       footerRight: formatLine,
       message: '',
       channel: 'announceWebhook' as const,
+      showPlayed: true,
+      showOpen: true,
+      recent: 0,
     };
     switch (kind) {
       case 'fixtures': {
+        if (flat) return { ...base, rounds: roundNos, roster: true, standings: false, subtitle: `Open league · ${total} battles · play any fixture whenever you're both free` };
         const rounds = unplayedRounds.length ? unplayedRounds : roundNos;
         return { ...base, rounds, roster: true, standings: false, subtitle: `League fixtures · ${rounds.length === roundNos.length ? `${total} battles · ${roundNos.length} rounds` : rounds.length === 1 ? `Round ${roman(rounds[0])}` : `Rounds ${roman(rounds[0])}–${roman(rounds[rounds.length - 1])}`}` };
       }
       case 'results': {
+        if (flat)
+          return { ...base, rounds: roundNos, roster: false, standings: true, showOpen: false, recent: done > 6 ? 6 : 0, subtitle: `Latest results · ${done} of ${total} battles fought`, stamp: 'Results', channel: d.tournament.discord.resultsWebhook ? 'resultsWebhook' : 'announceWebhook' };
         const r = latestPlayed || roundNos[0] || 1;
         return { ...base, rounds: [r], roster: false, standings: true, subtitle: `Round ${roman(r)} results · ${done} of ${total} battles fought`, stamp: 'Results', channel: d.tournament.discord.resultsWebhook ? 'resultsWebhook' : 'announceWebhook' };
       }
@@ -119,20 +154,27 @@ export function DiscordPostPanel({ d }: { d: TournamentDetail }) {
   const spec: CardSpec = useMemo(() => {
     const theme = mergeTheme(site?.theme, d.game?.theme, d.tournament.theme);
     const groups: CardGroup[] = [];
-    if (o.kind === 'fixtures' || o.kind === 'results') {
+    const tileOf = (m: Match): CardTile => ({
+      label: m.room ?? undefined,
+      a: side(m.participant_a),
+      b: side(m.participant_b),
+      result: resultOf(m),
+      when: o.times && !played(m) ? when(m.scheduled_at) : null,
+    });
+    if (flat && (o.kind === 'fixtures' || o.kind === 'results')) {
+      const fought = league.filter(played).sort((a, b) => (b.completed_at ?? '').localeCompare(a.completed_at ?? ''));
+      const shown = o.recent ? fought.slice(0, o.recent) : fought;
+      const open = league.filter((m) => !played(m)).sort((a, b) => (a.scheduled_at ?? '9').localeCompare(b.scheduled_at ?? '9') || a.round - b.round || a.sequence - b.sequence);
+      if (o.showPlayed && shown.length) groups.push({ caption: o.recent && o.recent < fought.length ? 'Latest' : 'Fought', big: String(shown.length), tiles: shown.map(tileOf) });
+      if (o.showOpen && open.length) groups.push({ caption: 'To play', big: String(open.length), tiles: open.map(tileOf) });
+    } else if (o.kind === 'fixtures' || o.kind === 'results') {
       for (const r of o.rounds) {
         const ms = league.filter((m) => m.round === r).sort((a, b) => a.sequence - b.sequence);
         if (!ms.length) continue;
         groups.push({
           caption: 'Round',
           big: roman(r),
-          tiles: ms.map((m) => ({
-            label: m.room ?? undefined,
-            a: side(m.participant_a),
-            b: side(m.participant_b),
-            result: resultOf(m),
-            when: o.times && !played(m) ? when(m.scheduled_at) : null,
-          })),
+          tiles: ms.map(tileOf),
         });
       }
     }
@@ -159,14 +201,14 @@ export function DiscordPostPanel({ d }: { d: TournamentDetail }) {
         ? d.participants
             .filter((p) => p.status === 'active')
             .sort((a, b) => (a.seed ?? 99) - (b.seed ?? 99))
-            .map((p, i) => ({ seed: p.seed ?? i + 1, name: p.display_name, colour: colourOf.get(p.id)! }))
+            .map((p, i) => ({ seed: p.seed ?? i + 1, name: p.display_name, colour: colourOf.get(p.id)!, avatar: avatarOf(p), faction: factionOf(p), members: membersOf(p) }))
         : null,
       groups,
       standings: showStandings
         ? {
             title: o.kind === 'standings' ? 'League table' : 'Standings',
             qualifyCount: d.standings!.qualifyCount < d.standings!.rows.length ? d.standings!.qualifyCount : 0,
-            rows: d.standings!.rows.map((r) => ({ pos: r.position, name: byId.get(r.participantId)?.display_name ?? '?', colour: colourOf.get(r.participantId) ?? '#888', played: r.played, won: r.wins, drawn: r.draws, lost: r.losses, points: r.points, diff: r.scoreDiff, form: r.form, tied: r.tied })),
+            rows: d.standings!.rows.map((r) => ({ pos: r.position, name: byId.get(r.participantId)?.display_name ?? '?', avatar: avatarOf(byId.get(r.participantId)), faction: factionOf(byId.get(r.participantId)), members: membersOf(byId.get(r.participantId)), colour: colourOf.get(r.participantId) ?? '#888', played: r.played, won: r.wins, drawn: r.draws, lost: r.losses, points: r.points, diff: r.scoreDiff, form: r.form, tied: r.tied })),
           }
         : null,
       footerLeft: o.footerLeft,
@@ -176,7 +218,7 @@ export function DiscordPostPanel({ d }: { d: TournamentDetail }) {
       logo: artUrl(theme.logo),
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [o, d, site]);
+  }, [o, d, site, sigils]);
 
   useEffect(() => {
     if (!canvas.current) return;
@@ -227,6 +269,16 @@ export function DiscordPostPanel({ d }: { d: TournamentDetail }) {
   return (
     <section className="plate stack">
       <SectionTitle as="h3">Post a picture to Discord</SectionTitle>
+      <div ref={sigilBox} aria-hidden style={{ position: 'absolute', width: 0, height: 0, overflow: 'hidden' }}>
+        {sigilKeys.map((k) => {
+          const [preset, colour] = k.split('|');
+          return (
+            <span key={k} data-k={k}>
+              <Sigil preset={preset || null} colour={colour} size={96} />
+            </span>
+          );
+        })}
+      </div>
       <p className="small muted" style={{ margin: 0 }}>
         Makes a picture card of the fixtures, results or table in the tournament's style, and posts it to your Discord channel. Check the preview, then post. You can also download it.
       </p>
@@ -238,7 +290,26 @@ export function DiscordPostPanel({ d }: { d: TournamentDetail }) {
         ))}
       </div>
 
-      {(o.kind === 'fixtures' || o.kind === 'results') && (
+      {flat && (o.kind === 'fixtures' || o.kind === 'results') && (
+        <div className="row">
+          <label className="check">
+            <input type="checkbox" checked={o.showPlayed} onChange={(e) => set({ showPlayed: e.target.checked })} /> Played matches ({done})
+          </label>
+          <label className="check">
+            <input type="checkbox" checked={o.showOpen} onChange={(e) => set({ showOpen: e.target.checked })} /> Still to play ({total - done})
+          </label>
+          <label className="check">
+            Show
+            <select value={o.recent} onChange={(e) => set({ recent: +e.target.value })} style={{ width: 'auto', marginLeft: 6 }} disabled={!o.showPlayed}>
+              <option value={0}>all results</option>
+              <option value={3}>latest 3 results</option>
+              <option value={6}>latest 6 results</option>
+              <option value={9}>latest 9 results</option>
+            </select>
+          </label>
+        </div>
+      )}
+      {!flat && (o.kind === 'fixtures' || o.kind === 'results') && (
         <div className="field">
           <label>Rounds</label>
           <div className="row">

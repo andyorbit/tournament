@@ -27,7 +27,9 @@ Status as of 3 December 2026. ✅ = working and tested · 🟡 = partial (detail
 | Best-of-N series (games stored individually) | ✅ |
 | Knockout draw policy (rematch / score / moderator), never auto-advancing | ✅ tested |
 | Bracket placeholders before qualification, automatic progression, conflict detection after amendments, cascading reset | ✅ tested |
-| Swiss system, double elimination, persistent challenge ladders, multiple groups, team events | ⛔ schema-ready (teams/groups tables), not implemented, not offered in the UI |
+| 2v2 team events: partner picking, staff pairing, team portraits, member result reporting | ✅ smoke-tested against the local API |
+| Open-pool league (no rounds), switchable without touching results | ✅ |
+| Swiss system, double elimination, persistent challenge ladders, multiple groups | ⛔ not implemented, not offered in the UI |
 | Late entry: adds only the newcomer's fixtures into free slots or catch-up rounds without moving booked matches; % played cut-off; optional self-join; invitations honour the cut-off | ✅ tested (engine) |
 | Rule versioning with impact warnings | ✅ |
 | Tournament wizard (simple/advanced, drafts, preview & match counts), duplication, lifecycle states with validated transitions | ✅ |

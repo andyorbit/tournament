@@ -5,7 +5,7 @@ import { useApp } from '../../lib/app';
 import type { TournamentConfig } from '../../../shared/engine/types';
 import { defaultTournamentConfig } from '../../../shared/defaults';
 import { ConfigEditor, OrderedList } from './ConfigEditor';
-import { Avatar, Confirm, ErrorState, Loading, MatchCard, SectionTitle, StatusBadge, statusLabel, Sigil } from '../../components/ui';
+import { Avatar, Confirm, ErrorState, Loading, MatchCard, PartAvatar, SectionTitle, StatusBadge, statusLabel, Sigil } from '../../components/ui';
 import { MediaPicker } from '../../components/media';
 import { artUrl } from '../../lib/theme';
 import { fmtDateTime } from '../../lib/format';
@@ -23,14 +23,16 @@ interface GameFull {
 }
 
 export function AdminTournaments() {
-  const { tournaments } = useApp();
+  const { tournaments, isRole } = useApp();
   return (
     <div className="stack">
       <div className="row between">
         <h1 style={{ margin: 0, fontSize: '2rem' }}>Tournaments</h1>
-        <Link className="btn primary" to="/admin/tournaments/new">
-          Create tournament
-        </Link>
+        {isRole('admin') && (
+          <Link className="btn primary" to="/admin/tournaments/new">
+            Create tournament
+          </Link>
+        )}
       </div>
       <section className="plate">
         <table className="data">
@@ -389,7 +391,11 @@ const TABS = ['Control', 'Participants', 'Rules', 'Fixtures & results', 'Standin
 export function TournamentManage() {
   const { id } = useParams();
   const q = useApi<TournamentDetail>(`/api/tournaments/${id}`);
-  const [tab, setTab] = useState(0);
+  const { isRole } = useApp();
+  const admin = isRole('admin');
+  // Moderators manage players and post to Discord; everything else is for administrators.
+  const visible = TABS.map((_, i) => i).filter((i) => admin || i === 1 || i === 5);
+  const [tab, setTab] = useState(admin ? 0 : 1);
   if (q.loading) return <Loading />;
   if (q.error || !q.data) return <ErrorState error={q.error} retry={q.reload} />;
   const d = q.data;
@@ -409,9 +415,9 @@ export function TournamentManage() {
       </div>
       {d.tournament.isSandbox && <div className="sim-banner">Sandbox — isolated simulation. Nothing here notifies anyone or touches real standings.</div>}
       <div className="tabs" role="tablist">
-        {TABS.map((t, i) => (
-          <button key={t} role="tab" aria-selected={tab === i} onClick={() => setTab(i)}>
-            {t}
+        {visible.map((i) => (
+          <button key={TABS[i]} role="tab" aria-selected={tab === i} onClick={() => setTab(i)}>
+            {TABS[i]}
           </button>
         ))}
       </div>
@@ -420,7 +426,7 @@ export function TournamentManage() {
       {tab === 2 && <RulesTab d={d} reload={q.reload} />}
       {tab === 3 && <FixturesTab d={d} reload={q.reload} />}
       {tab === 4 && <StandingsTools d={d} reload={q.reload} />}
-      {tab === 5 && <DiscordTab d={d} reload={q.reload} />}
+      {tab === 5 && (admin ? <DiscordTab d={d} reload={q.reload} /> : <DiscordPostPanel d={d} />)}
       {tab === 6 && <BrandingTab d={d} reload={q.reload} />}
       {tab === 7 && <DataTab d={d} reload={q.reload} />}
     </div>
@@ -578,7 +584,8 @@ function PoolPicker({ d, reload }: TabProps) {
 }
 
 function Participants({ d, reload }: TabProps) {
-  const { toast } = useApp();
+  const { toast, isRole } = useApp();
+  const [newName, setNewName] = useState('');
   const late = d.lateEntry;
   const players = useApi<{ players: { id: string; display_name: string }[] }>('/api/players');
   const game = useApi<{ game: GameFull }>(`/api/games/${d.tournament.gameId}`);
@@ -586,9 +593,15 @@ function Participants({ d, reload }: TabProps) {
   const [add, setAdd] = useState('');
   const [withdraw, setWithdraw] = useState<string | null>(null);
   const active = d.participants.filter((p) => p.status === 'active');
+  const teamEvent = d.tournament.config.teamSize > 1;
+  const [pairA, setPairA] = useState('');
+  const [pairB, setPairB] = useState('');
+  const [teamName, setTeamName] = useState('');
+  const teamed = new Set(active.flatMap((p) => (p.members ?? []).map((m) => m.player_id)));
+  const free = (players.data?.players ?? []).filter((p) => !teamed.has(p.id));
   return (
     <section className="plate stack">
-      <SectionTitle as="h3">Participants ({active.length})</SectionTitle>
+      <SectionTitle as="h3">{teamEvent ? `Teams (${active.length})` : `Participants (${active.length})`}</SectionTitle>
       <table className="data">
         <thead>
           <tr>
@@ -607,7 +620,11 @@ function Participants({ d, reload }: TabProps) {
               </td>
               <td>
                 <span className="who">
-                  <Avatar mediaId={p.avatar_media_id} name={p.display_name} size={28} /> {p.display_name}
+                  <PartAvatar p={p} size={40} />
+                  <span>
+                    {p.display_name}
+                    {p.members && <span className="small muted" style={{ display: 'block' }}>{p.members.map((m) => m.display_name).join(' & ')}</span>}
+                  </span>
                 </span>
               </td>
               <td>
@@ -625,7 +642,24 @@ function Participants({ d, reload }: TabProps) {
                 <span className="badge">{p.status}</span>
               </td>
               <td>
-                {p.status === 'active' && (
+                {p.status === 'active' && p.members && (
+                  <button
+                    className="btn sm ghost"
+                    onClick={async () => {
+                      if (!window.confirm(`Split ${p.display_name}? Their unplayed fixtures are removed. Teams that have played must be withdrawn instead.`)) return;
+                      try {
+                        await api(`/api/tournaments/${d.tournament.id}/teams/${p.id}`, { method: 'DELETE' });
+                        toast('Team split');
+                        reload();
+                      } catch (e) {
+                        toast((e as Error).message, 'error');
+                      }
+                    }}
+                  >
+                    Split
+                  </button>
+                )}{' '}
+                {p.status === 'active' && isRole('admin') && (
                   <button className="btn sm" onClick={() => setWithdraw(p.id)}>
                     Withdraw / remove
                   </button>
@@ -635,6 +669,45 @@ function Participants({ d, reload }: TabProps) {
           ))}
         </tbody>
       </table>
+      {teamEvent ? (
+        <div className="row">
+          <select value={pairA} onChange={(e) => setPairA(e.target.value)} aria-label="First player" style={{ width: 'auto' }}>
+            <option value="">Player…</option>
+            {free.map((p) => (
+              <option key={p.id} value={p.id} disabled={p.id === pairB}>{p.display_name}</option>
+            ))}
+          </select>
+          <span className="muted">&amp;</span>
+          <select value={pairB} onChange={(e) => setPairB(e.target.value)} aria-label="Partner" style={{ width: 'auto' }}>
+            <option value="">Partner…</option>
+            {free.map((p) => (
+              <option key={p.id} value={p.id} disabled={p.id === pairA}>{p.display_name}</option>
+            ))}
+          </select>
+          <input value={teamName} onChange={(e) => setTeamName(e.target.value)} maxLength={40} placeholder="Team name (optional)" aria-label="Team name" style={{ width: 200 }} />
+          <button
+            className="btn"
+            disabled={!pairA || !pairB || late.closed}
+            onClick={async () => {
+              const past = late.leagueStarted && !late.open;
+              if (past && !window.confirm(`The league is ${late.percent}% played, past the cut-off. Add this team anyway?`)) return;
+              try {
+                const r = await api<{ name: string; created: number }>(`/api/tournaments/${d.tournament.id}/teams`, { body: { playerId: pairA, partnerId: pairB, name: teamName || null, overrideCutoff: past } });
+                toast(`Team ${r.name} added${r.created ? ` with ${r.created} fixtures` : ''}`);
+                setPairA('');
+                setPairB('');
+                setTeamName('');
+                reload();
+              } catch (e) {
+                toast((e as Error).message, 'error');
+              }
+            }}
+          >
+            Add team
+          </button>
+        </div>
+      ) : (
+        <>
       <div className="row">
         <select value={add} onChange={(e) => setAdd(e.target.value)} aria-label="Player to add" style={{ width: 'auto' }}>
           <option value="">Add a player…</option>
@@ -667,6 +740,30 @@ function Participants({ d, reload }: TabProps) {
           {late.leagueStarted && !late.open && !late.closed ? 'Add anyway' : 'Add'}
         </button>
       </div>
+      <div className="row">
+        <input value={newName} onChange={(e) => setNewName(e.target.value)} maxLength={40} placeholder="Or a new player's name" aria-label="New player name" style={{ width: 220 }} />
+        <button
+          className="btn"
+          disabled={!newName.trim() || late.closed}
+          onClick={async () => {
+            try {
+              const r = await api<{ id: string }>('/api/players', { body: { displayName: newName.trim() } });
+              const past = late.leagueStarted && !late.open;
+              const a2 = await api<{ created: number }>(`/api/tournaments/${d.tournament.id}/participants`, { body: { playerId: r.id, overrideCutoff: past } });
+              toast(`${newName.trim()} created and added${a2.created ? ` with ${a2.created} fixtures` : ''}. Send them an invitation that claims this player so they can sign in.`);
+              setNewName('');
+              reload();
+              players.reload();
+            } catch (e) {
+              toast((e as Error).message, 'error');
+            }
+          }}
+        >
+          Create &amp; add
+        </button>
+      </div>
+        </>
+      )}
       {late.leagueStarted && (
         <p className={`small ${late.closed || !late.open ? 'notice warn' : 'muted'}`}>
           {late.closed

@@ -3,7 +3,7 @@ import { Link, useParams } from 'react-router-dom';
 import { useApp } from '../lib/app';
 import { useApi, mediaUrl, api } from '../lib/api';
 import type { Match, Participant, TournamentDetail, TournamentSummary } from '../lib/types';
-import { Avatar, Countdown, Crumbs, Empty, ErrorState, Loading, Markdown, MatchCard, SectionTitle, Sigil, StatusBadge, statusLabel, When } from '../components/ui';
+import { Avatar, Countdown, Crumbs, Empty, ErrorState, Loading, Markdown, MatchCard, PartAvatar, SectionTitle, Sigil, StatusBadge, statusLabel, When } from '../components/ui';
 import { Bracket, heroArt, StandingsTable, TournamentProgress, useTournament } from './tournamentShared';
 import { computeStandings } from '../../shared/engine/standings';
 import type { LeagueStageConfig, Outcome } from '../../shared/engine/types';
@@ -80,7 +80,7 @@ function Hero({ d, small }: { d: TournamentDetail; small?: boolean }) {
           <div className="stat-strip">
             <div>
               <b>{d.participants.filter((p) => p.status === 'active').length}</b>
-              <span>Commanders</span>
+              <span>{d.tournament.config.teamSize > 1 ? 'Teams' : 'Commanders'}</span>
             </div>
             <div>
               <b>{d.matches.filter((m) => m.status === 'completed').length}</b>
@@ -234,7 +234,7 @@ function ChampionBanner({ p, d }: { p: Participant; d: TournamentDetail }) {
       <div>
         <div className="ui gold">Champion of {d.tournament.name}</div>
         <div className="row" style={{ marginTop: 8 }}>
-          <Avatar mediaId={p.avatar_media_id} name={p.display_name} size={64} ring={p.faction_colour} />
+          <PartAvatar p={p} size={64} />
           <div>
             <h2 style={{ margin: 0, fontSize: '2rem' }}>{p.display_name}</h2>
             <div className="row small muted">
@@ -265,7 +265,7 @@ function FeaturedMatch({ m, byId, d }: { m: Match; byId: Map<string, Participant
       </div>
       <div className="versus big" style={{ ['--ca' as string]: a?.faction_colour ?? '#445', ['--cb' as string]: b?.faction_colour ?? '#544' }}>
         <div className="side a">
-          <Avatar mediaId={a?.avatar_media_id} name={a?.display_name} size={84} ring={a?.faction_colour} />
+          <PartAvatar p={a} size={96} />
           <div style={{ minWidth: 0 }}>
             <div className="pname">{a?.display_name ?? 'TBD'}</div>
             <div className="meta">
@@ -285,7 +285,7 @@ function FeaturedMatch({ m, byId, d }: { m: Match; byId: Map<string, Participant
           )}
         </div>
         <div className="side b">
-          <Avatar mediaId={b?.avatar_media_id} name={b?.display_name} size={84} ring={b?.faction_colour} />
+          <PartAvatar p={b} size={96} />
           <div style={{ minWidth: 0 }}>
             <div className="pname">{b?.display_name ?? 'TBD'}</div>
             <div className="meta">
@@ -417,7 +417,10 @@ export function Fixtures() {
   const groups = new Map<string, Match[]>();
   for (const m of matches) {
     const stage = d.stages.find((s) => s.id === m.stage_id);
-    const k = `${stage?.name ?? ''} · ${m.bracket_key ? m.round_label?.replace(/ \(.*\)| \d+$/g, '') : m.round_label ?? `Round ${m.round}`}`;
+    const flat = stage?.type === 'round_robin' && (stage.config as { flat?: boolean }).flat;
+    const k = flat
+      ? `${stage?.name ?? ''} · ${m.status === 'completed' ? 'Played' : 'Open — play whenever you are both free'}`
+      : `${stage?.name ?? ''} · ${m.bracket_key ? m.round_label?.replace(/ \(.*\)| \d+$/g, '') : m.round_label ?? `Round ${m.round}`}`;
     groups.set(k, [...(groups.get(k) ?? []), m]);
   }
   return (
@@ -671,7 +674,98 @@ export function Rules() {
 }
 
 /** Sign-up panel shown while registration is open, or for late entry while the league is under way. */
-function JoinPanel({ d, onJoined, late }: { d: TournamentDetail; onJoined: () => void; late?: boolean }) {
+function JoinPanel(props: { d: TournamentDetail; onJoined: () => void; late?: boolean }) {
+  return props.d.tournament.config.teamSize > 1 ? <TeamJoinPanel {...props} /> : <SoloJoinPanel {...props} />;
+}
+
+/** 2v2 sign-up: pick a partner, optionally name the team. */
+function TeamJoinPanel({ d, onJoined, late }: { d: TournamentDetail; onJoined: () => void; late?: boolean }) {
+  const { me, toast } = useApp();
+  const players = useApi<{ players: { id: string; display_name: string; avatar_media_id: string | null }[] }>('/api/players');
+  const [partner, setPartner] = useState('');
+  const [name, setName] = useState('');
+  const [busy, setBusy] = useState(false);
+  const teams = d.participants.filter((p) => p.status === 'active');
+  const myTeam = teams.find((p) => p.isMe);
+  const taken = new Set(teams.flatMap((t) => (t.members ?? []).map((m) => m.player_id)));
+  const myId = me?.user?.playerId;
+  const canJoin = !!myId && me!.user!.role !== 'spectator';
+  const full = teams.length >= d.tournament.config.maxParticipants;
+  if (late && (!canJoin || myTeam)) return null;
+  const myPlayed = myTeam && d.matches.some((m) => (m.participant_a === myTeam.id || m.participant_b === myTeam.id) && m.status === 'completed');
+  return (
+    <section className="plate accent">
+      <SectionTitle as="h3" right={<span className="badge gold">{teams.length} / {d.tournament.config.maxParticipants} teams</span>}>
+        {late ? 'Late entry is open — find a partner' : 'Team sign-up is open — find a partner'}
+      </SectionTitle>
+      <div className="row" style={{ marginBottom: '0.75rem', gap: '1rem' }}>
+        {teams.map((t) => (
+          <span key={t.id} className="who">
+            <PartAvatar p={t} size={48} /> <span>
+              <strong>{t.display_name}</strong>
+              {t.members && <span className="small muted" style={{ display: 'block' }}>{t.members.map((m) => m.display_name).join(' & ')}</span>}
+            </span>
+          </span>
+        ))}
+        {!teams.length && <span className="muted small">No teams yet — be the first pair.</span>}
+      </div>
+      {myTeam ? (
+        <div className="row">
+          <div className="notice" style={{ flex: 1 }}>You're in <strong>{myTeam.display_name}</strong>. Fixtures appear here once the organiser generates them.</div>
+          {!myPlayed && (
+            <button
+              className="btn ghost sm"
+              onClick={async () => {
+                if (!window.confirm('Leave this team? Your partner will need to pair up again.')) return;
+                try {
+                  await api(`/api/tournaments/${d.tournament.id}/teams/${myTeam.id}`, { method: 'DELETE' });
+                  toast('You left the team');
+                  onJoined();
+                } catch (e) {
+                  toast((e as Error).message, 'error');
+                }
+              }}
+            >
+              Leave team
+            </button>
+          )}
+        </div>
+      ) : full ? (
+        <div className="notice warn">All team places are taken.</div>
+      ) : canJoin ? (
+        <div className="row">
+          <select value={partner} onChange={(e) => setPartner(e.target.value)} aria-label="Your partner" style={{ width: 'auto' }}>
+            <option value="">Choose your partner…</option>
+            {players.data?.players.filter((p) => p.id !== myId && !taken.has(p.id)).map((p) => (
+              <option key={p.id} value={p.id}>{p.display_name}</option>
+            ))}
+          </select>
+          <input value={name} onChange={(e) => setName(e.target.value)} maxLength={40} placeholder="Team name (optional)" aria-label="Team name" style={{ width: 220 }} />
+          <button
+            className="btn primary"
+            disabled={!partner || busy}
+            onClick={async () => {
+              setBusy(true);
+              try {
+                await api(`/api/tournaments/${d.tournament.id}/teams`, { body: { partnerId: partner, name: name || null } });
+                toast('Team formed!');
+                onJoined();
+              } catch (e) {
+                toast((e as Error).message, 'error');
+              } finally {
+                setBusy(false);
+              }
+            }}
+          >
+            Form team
+          </button>
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
+function SoloJoinPanel({ d, onJoined, late }: { d: TournamentDetail; onJoined: () => void; late?: boolean }) {
   const { me, toast } = useApp();
   const game = useApi<{ game: { factions: { id: string; name: string; status: string }[]; terminology: Record<string, string> } }>(`/api/games/${d.tournament.gameId}`);
   const [faction, setFaction] = useState('');
@@ -692,7 +786,7 @@ function JoinPanel({ d, onJoined, late }: { d: TournamentDetail; onJoined: () =>
       <div className="row" style={{ marginBottom: '0.75rem' }}>
         {active.map((p) => (
           <span key={p.id} className="who">
-            <Avatar mediaId={p.avatar_media_id} name={p.display_name} size={28} ring={p.faction_colour} /> {p.display_name}
+            <Avatar mediaId={p.avatar_media_id} name={p.display_name} size={44} ring={p.faction_colour} /> {p.display_name}
           </span>
         ))}
         {!active.length && <span className="muted small">Nobody yet — be the first.</span>}

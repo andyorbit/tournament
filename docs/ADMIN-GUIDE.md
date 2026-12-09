@@ -41,3 +41,16 @@ Owner (everything, incl. administrators, settings and backups) › Administrator
 ### Picture posts to Discord
 
 Admin → tournament → **Discord** tab → **Post a picture to Discord**. Choose **Fixtures**, **Results**, **Standings** or **Playoffs**, then pick the rounds. You can turn the player line-up, the standings table and booked times on or off, and edit the title, subtitle, an optional "stamp" (e.g. *Roster full*), the footer lines and a message. The preview updates as you go. **Post to Discord** sends the picture to the announcements or results channel, and **Download PNG** saves it. The picture is drawn in your browser, using the tournament's theme, colours and art. @everyone and @here are always switched off. Moderators can post too.
+
+### Open pool vs rounds
+
+*Rules → League → Fixture order*. **Open pool** (the default) lists every fixture as available at once: players play whoever they can, whenever both are free, and the fixtures page splits into *Open* and *Played*. **Rounds** groups fixtures into rounds. Switching between them only relabels fixtures. Results, times and standings are never changed.
+
+### 2v2 team events
+
+*Rules → Match type → 2v2*. While registration is open, each player picks a partner (and optionally a team name) on the tournament page. Organisers can pair any two players under *Participants → Add team*. Either partner can leave the team until it has played. Fixtures, results and standings then work exactly as in 1v1, with teams in place of players. Either partner can report results.
+
+### Moderators
+
+Moderators see *Administration → Tournaments*, with the **Participants** and **Discord** (picture posts) tabs. They can add existing players, create new players, pair teams, and change any player's portrait from that player's page.
+
