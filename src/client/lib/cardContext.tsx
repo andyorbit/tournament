@@ -31,8 +31,11 @@ export function resultOf(m: Match): CardTile['result'] {
 export function useSigils(participants: Participant[]): { sigils: Record<string, string>; hidden: ReactNode } {
   const box = useRef<HTMLDivElement>(null);
   const [sigils, setSigils] = useState<Record<string, string>>({});
-  const keys = useMemo(() => [...new Set(participants.filter((p) => p.faction_name && !p.faction_icon_media_id).map((p) => `${p.faction_preset ?? ''}|${p.faction_colour ?? '#c9a24a'}`))], [participants]);
+  // Keyed by a string so a new-but-equal participants array never re-runs the effect (no render loops).
+  const keyStr = [...new Set(participants.filter((p) => p.faction_name && !p.faction_icon_media_id).map((p) => `${p.faction_preset ?? ''}|${p.faction_colour ?? '#c9a24a'}`))].sort().join('~');
+  const keys = useMemo(() => (keyStr ? keyStr.split('~') : []), [keyStr]);
   useEffect(() => {
+    if (!keys.length) return;
     const out: Record<string, string> = {};
     box.current?.querySelectorAll<HTMLElement>('[data-k]').forEach((el) => {
       const svg = el.querySelector('svg');

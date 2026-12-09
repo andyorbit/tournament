@@ -15,10 +15,12 @@ export function postResultCard(j: Job) {
   enqueue?.(j);
 }
 
+const NONE: TournamentDetail['participants'] = [];
+
 export function ResultCardPoster() {
   const { site } = useApp();
   const [job, setJob] = useState<(Job & { d: TournamentDetail }) | null>(null);
-  const { sigils, hidden } = useSigils(job?.d.participants ?? []);
+  const { sigils, hidden } = useSigils(job?.d.participants ?? NONE);
   const started = useRef<string | null>(null);
   useEffect(() => {
     enqueue = async (j) => {
