@@ -6,7 +6,7 @@ import type { TournamentConfig } from '../../../shared/engine/types';
 import { defaultTournamentConfig } from '../../../shared/defaults';
 import { buildFormat, formatChoices, type FormatId, type FormatOptions } from '../../../shared/formats';
 import { ConfigEditor, OrderedList } from './ConfigEditor';
-import { Avatar, Confirm, ErrorState, Loading, MatchCard, PartAvatar, SectionTitle, StatusBadge, statusLabel, Sigil } from '../../components/ui';
+import { Avatar, Confirm, ErrorState, Loading, MatchCard, Modal, PartAvatar, SectionTitle, StatusBadge, statusLabel, Sigil } from '../../components/ui';
 import { MediaPicker } from '../../components/media';
 import { artUrl } from '../../lib/theme';
 import { fmtDateTime } from '../../lib/format';
@@ -599,6 +599,7 @@ function Control({ d, reload }: TabProps) {
   const act = useAction();
   const { reloadTournaments } = useApp();
   const [confirm, setConfirm] = useState<null | 'playoffsReset' | 'reset' | 'force'>(null);
+  const [gen, setGen] = useState(false);
   const league = d.stages.find((s) => s.type === 'round_robin');
   const leagueMatches = d.matches.filter((m) => m.stage_id === league?.id);
   const playoffMatches = d.matches.filter((m) => m.bracket_key);
@@ -635,7 +636,8 @@ function Control({ d, reload }: TabProps) {
               <div>
                 {leagueMatches.filter((m) => m.status === 'completed').length} of {leagueMatches.length} played.
               </div>
-              <button className="btn" onClick={async () => { if (leagueMatches.length && !window.confirm('This deletes and recreates every unplayed league match, so booked times and reminders are lost and rounds may be reshuffled. To add a late player, use Participants → Add instead — it keeps existing fixtures. Continue?')) return; const r = await api<{ created: number; preserved: number }>(`/api/tournaments/${t.id}/generate-league`, { body: {} }).catch((e) => { alert(e.message); return null; }); if (r) { alert(`Created ${r.created} fixtures; kept ${r.preserved} played matches.`); reload(); } }}>
+              {gen && <GenerateDialog d={d} onClose={() => setGen(false)} onDone={() => { setGen(false); reload(); }} />}
+              <button className="btn" onClick={() => setGen(true)}>
                 {leagueMatches.length ? 'Regenerate unplayed fixtures' : 'Generate fixtures'}
               </button>
               <p className="tiny muted">Regenerating keeps every played or in-progress match and only rebuilds the rest (e.g. after adding or withdrawing a player).</p>
@@ -733,6 +735,22 @@ function Participants({ d, reload }: TabProps) {
   const [teamName, setTeamName] = useState('');
   const teamed = new Set(active.flatMap((p) => (p.members ?? []).map((m) => m.player_id)));
   const free = (players.data?.players ?? []).filter((p) => !teamed.has(p.id));
+  const soloEntrants = teamEvent ? active.filter((p) => !p.members?.length) : [];
+  const [shuffling, setShuffling] = useState(false);
+  const randomTeams = async () => {
+    if (!window.confirm(`Pair these ${soloEntrants.length} players into random teams?${soloEntrants.length % 2 ? ' One will be left over.' : ''} You can split and re-pair any team afterwards.`)) return;
+    setShuffling(true);
+    const ids = soloEntrants.map((p) => p.player_id).sort(() => Math.random() - 0.5);
+    try {
+      for (let i = 0; i + 1 < ids.length; i += 2) await api(`/api/tournaments/${d.tournament.id}/teams`, { body: { playerId: ids[i], partnerId: ids[i + 1], name: null, overrideCutoff: true } });
+      toast('Teams paired — check them below');
+    } catch (e) {
+      toast((e as Error).message, 'error');
+    } finally {
+      setShuffling(false);
+      reload();
+    }
+  };
   return (
     <section className="plate stack">
       <SectionTitle as="h3">{teamEvent ? `Teams (${active.length})` : `Participants (${active.length})`}</SectionTitle>
@@ -803,6 +821,18 @@ function Participants({ d, reload }: TabProps) {
           ))}
         </tbody>
       </table>
+      {teamEvent && soloEntrants.length > 0 && (
+        <div className="notice warn">
+          <strong>
+            {soloEntrants.length} player{soloEntrants.length === 1 ? ' is' : 's are'} entered on their own, not in a team:
+          </strong>{' '}
+          {soloEntrants.map((p) => p.display_name).join(', ')}. Pair them below (their unplayed solo fixtures are removed when they join a team), or
+          <button className="btn sm" style={{ marginLeft: 8 }} disabled={shuffling || soloEntrants.length < 2} onClick={randomTeams}>
+            {shuffling ? 'Pairing…' : 'Pair them randomly'}
+          </button>
+          <div className="small muted" style={{ marginTop: 6 }}>You can split any team that hasn't played and pair the players differently. Then use Control → Generate fixtures, which shows the match-ups before creating them.</div>
+        </div>
+      )}
       {teamEvent ? (
         <div className="row">
           <select value={pairA} onChange={(e) => setPairA(e.target.value)} aria-label="First player" style={{ width: 'auto' }}>
@@ -1350,5 +1380,100 @@ function DataTab({ d, reload }: TabProps) {
       </section>
       {restore && <Confirm title="Restore this snapshot?" danger body="Current matches, stages and point adjustments are replaced by the snapshot (the current state is snapshotted first)." confirmText="Restore" onConfirm={async () => { await api(`/api/tournaments/${d.tournament.id}/snapshots/${restore}/restore`, { body: {} }); reload(); }} onClose={() => setRestore(null)} />}
     </div>
+  );
+}
+
+/** Shows exactly who will play whom before (re)generating league fixtures. */
+function GenerateDialog({ d, onClose, onDone }: { d: TournamentDetail; onClose: () => void; onDone: () => void }) {
+  const { toast } = useApp();
+  const [busy, setBusy] = useState(false);
+  const league = d.stages.find((s) => s.type === 'round_robin');
+  const lm = d.matches.filter((m) => m.stage_id === league?.id);
+  const kept = lm.filter((m) => m.status === 'completed' || m.status === 'in_progress');
+  const unplayed = lm.length - kept.length;
+  const teamEvent = d.tournament.config.teamSize > 1;
+  const active = d.participants.filter((p) => p.status === 'active');
+  const solo = teamEvent ? active.filter((p) => !p.members?.length) : [];
+  const enc = (league?.config as { encounters?: number } | undefined)?.encounters ?? 1;
+  const byId = new Map(active.map((p) => [p.id, p]));
+  // Every pairing the league needs; the ones already played are kept, the rest are (re)created.
+  const pairs: [string, string][] = [];
+  for (let e = 0; e < enc; e++) for (let i = 0; i < active.length; i++) for (let j = i + 1; j < active.length; j++) pairs.push([active[i].id, active[j].id]);
+  const left = new Map<string, number>();
+  for (const m of kept) {
+    const k = [m.participant_a, m.participant_b].sort().join('|');
+    left.set(k, (left.get(k) ?? 0) + 1);
+  }
+  const fresh = pairs.filter(([a, b]) => {
+    const k = [a, b].sort().join('|');
+    const n = left.get(k) ?? 0;
+    if (n > 0) {
+      left.set(k, n - 1);
+      return false;
+    }
+    return true;
+  });
+  const go = async () => {
+    setBusy(true);
+    try {
+      const r = await api<{ created: number; preserved: number }>(`/api/tournaments/${d.tournament.id}/generate-league`, { body: {} });
+      toast(`Created ${r.created} fixtures; kept ${r.preserved} played`);
+      onDone();
+    } catch (e) {
+      toast((e as Error).message, 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+  const who = (p: TournamentDetail['participants'][number] | undefined) => (
+    <span className="who">
+      <PartAvatar p={p} size={32} />
+      <span>
+        {p?.display_name}
+        {p?.members && <span className="tiny muted" style={{ display: 'block' }}>{p.members.map((m) => m.display_name).join(' & ')}</span>}
+      </span>
+    </span>
+  );
+  return (
+    <Modal title={lm.length ? 'Regenerate fixtures' : 'Generate fixtures'} onClose={onClose} wide>
+      <div className="stack">
+        {solo.length > 0 && (
+          <div className="notice bad">
+            <strong>Not ready:</strong> {solo.map((p) => p.display_name).join(', ')} {solo.length === 1 ? 'is' : 'are'} not in a team. Pair everyone on the Participants tab first.
+          </div>
+        )}
+        <div>
+          <h3 className="ui small muted">{teamEvent ? `Teams (${active.length})` : `Entrants (${active.length})`}</h3>
+          <div className="grid grid-3">
+            {active.map((p) => (
+              <div key={p.id} className="plate tight">{who(p)}</div>
+            ))}
+          </div>
+        </div>
+        <div>
+          <h3 className="ui small muted">
+            {fresh.length} fixture{fresh.length === 1 ? '' : 's'} will be created{kept.length ? `; ${kept.length} played kept` : ''}
+            {unplayed ? `; ${unplayed} current unplayed fixture${unplayed === 1 ? '' : 's'} replaced (booked times are lost)` : ''}
+          </h3>
+          <div className="stack-sm" style={{ maxHeight: 340, overflow: 'auto' }}>
+            {fresh.map(([a, b], i) => (
+              <div key={i} className="row" style={{ gap: 12 }}>
+                <span style={{ flex: 1 }}>{who(byId.get(a))}</span>
+                <span className="muted">vs</span>
+                <span style={{ flex: 1 }}>{who(byId.get(b))}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+        <div className="row">
+          <button className="btn primary" disabled={busy || solo.length > 0 || active.length < 2} onClick={go}>
+            {busy ? 'Working…' : lm.length ? 'Regenerate' : 'Generate'}
+          </button>
+          <button className="btn ghost" onClick={onClose}>
+            Cancel
+          </button>
+        </div>
+      </div>
+    </Modal>
   );
 }

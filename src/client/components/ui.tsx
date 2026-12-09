@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
+import { createPortal } from 'react-dom';
 import { mediaUrl, api, ApiError } from '../lib/api';
 import { artUrl } from '../lib/theme';
 import { fmtDate, fmtTime, relTime } from '../lib/format';
@@ -210,17 +211,21 @@ export const SectionTitle = ({ children, right, as: H = 'h2' }: { children: Reac
 /* ---------- Modal + confirm ---------- */
 export function Modal({ title, onClose, children, wide }: { title: string; onClose: () => void; children: ReactNode; wide?: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
+  // Keep the latest onClose without re-running the focus effect on every parent render.
+  const close = useRef(onClose);
+  close.current = onClose;
   useEffect(() => {
     const prev = document.activeElement as HTMLElement | null;
     ref.current?.querySelector<HTMLElement>('input, select, textarea, button:not([data-close])')?.focus();
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && close.current();
     document.addEventListener('keydown', onKey);
     return () => {
       document.removeEventListener('keydown', onKey);
       prev?.focus();
     };
-  }, [onClose]);
-  return (
+  }, []);
+  // Rendered at page level so panels with clipping or transforms never trap the dialog.
+  return createPortal(
     <div className="modal-back" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div className={`modal plate ${wide ? 'wide' : ''}`} role="dialog" aria-modal="true" aria-label={title} ref={ref}>
         <div className="row between" style={{ marginBottom: '0.75rem' }}>
@@ -231,7 +236,8 @@ export function Modal({ title, onClose, children, wide }: { title: string; onClo
         </div>
         {children}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 

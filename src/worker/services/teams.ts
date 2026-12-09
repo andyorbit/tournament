@@ -66,6 +66,21 @@ export async function createTeam(
     const open = t.status === 'registration_open' || (await lateEntryStatus(db, t)).open;
     if (!open) throw new HttpError(409, 'closed', 'Team sign-up is not open. Ask an organiser to add your team.');
   }
+  // Players entered on their own (e.g. before the event became 2v2) are folded into the team,
+  // as long as they haven't played; their unplayed solo fixtures go.
+  const solo = await all<{ id: string; player_id: string }>(db, "SELECT id, player_id FROM participants WHERE tournament_id = ? AND player_id IN (?,?) AND status = 'active'", t.id, aId, bId);
+  for (const sp of solo) {
+    if (!opts.staff) throw new HttpError(409, 'entered_solo', 'You are entered on your own; ask an organiser to pair you.');
+    const played = await first(db, "SELECT 1 FROM matches WHERE (participant_a = ?1 OR participant_b = ?1) AND status IN ('completed','in_progress','needs_resolution') LIMIT 1", sp.id);
+    if (played) throw new HttpError(409, 'played', `${players.find((p) => p.id === sp.player_id)?.display_name} has already played on their own, so can't be moved into a team.`);
+  }
+  if (solo.length)
+    await db.batch(
+      solo.flatMap((sp) => [
+        db.prepare("DELETE FROM matches WHERE (participant_a = ?1 OR participant_b = ?1) AND status IN ('pending','scheduled')").bind(sp.id),
+        db.prepare('DELETE FROM participants WHERE id = ?').bind(sp.id),
+      ]),
+    );
   const byId = new Map(players.map((p) => [p.id, p.display_name]));
   const name = (opts.name?.trim() || `${byId.get(aId)} & ${byId.get(bId)}`).slice(0, 40);
   const teamId = newId('tm_');
