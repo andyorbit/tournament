@@ -98,6 +98,9 @@ export function TournamentWizard() {
   const [desc, setDesc] = useState('');
   const [startsAt, setStartsAt] = useState('');
   const [picked, setPicked] = useState<{ playerId: string; factionId: string }[]>([]);
+  // 2v2: pairs chosen in the wizard (or none, so players pick partners themselves).
+  const [pairs, setPairs] = useState<{ a: string; b: string; name: string }[]>([]);
+  const [pending, setPending] = useState<string | null>(null);
   const [config, setConfig] = useState<TournamentConfig>(defaultTournamentConfig());
   const [heroArt, setHeroArt] = useState('art:battlefield');
   const [picker, setPicker] = useState(false);
@@ -118,13 +121,13 @@ export function TournamentWizard() {
   }, [gameId, templateId, name, desc, startsAt, picked, config, heroArt, step]);
   useEffect(() => {
     if (step !== 6) return;
-    api<typeof preview>('/api/tournaments/preview', { body: { config, participants: picked.length } }).then(setPreview);
-  }, [step, config, picked.length]);
+    api<typeof preview>('/api/tournaments/preview', { body: { config, participants: config.teamSize > 1 ? pairs.length : picked.length } }).then(setPreview);
+  }, [step, config, picked.length, pairs.length]);
 
   const create = async (status: 'draft' | 'registration_open' | 'active') => {
     setBusy(true);
     try {
-      const r = await api<{ tournament: { id: string; slug: string } }>('/api/tournaments', { body: { gameId, name, description: desc || null, config, participants: picked.map((p) => ({ playerId: p.playerId, factionId: p.factionId || null })), startsAt: startsAt ? new Date(startsAt).toISOString() : null, status, generate: status === 'active' } });
+      const r = await api<{ tournament: { id: string; slug: string } }>('/api/tournaments', { body: { gameId, name, description: desc || null, config, participants: config.teamSize > 1 ? [] : picked.map((p) => ({ playerId: p.playerId, factionId: p.factionId || null })), teams: config.teamSize > 1 ? pairs.map((x) => ({ a: x.a, b: x.b, name: x.name.trim() || null })) : undefined, startsAt: startsAt ? new Date(startsAt).toISOString() : null, status, generate: status === 'active' } });
       if (heroArt !== 'art:battlefield') await put(`/api/tournaments/${r.tournament.id}`, { theme: { heroArt } });
       localStorage.removeItem('wizard-draft');
       reloadTournaments();
@@ -286,7 +289,65 @@ export function TournamentWizard() {
             </div>
           </div>
         )}
-        {step === 2 && (
+        {step === 2 && config.teamSize > 1 && (
+          <div className="stack">
+            <div className="notice">
+              <strong>2v2: who partners with whom?</strong> Either pair the teams here, or leave this empty and choose <strong>Open registration</strong> at the last step: each player then picks a partner on the tournament page, and you generate fixtures once the teams are in. You can also pair or split teams later on the Participants tab.
+            </div>
+            <div className="grid grid-2">
+              <div>
+                <h3 className="ui small muted">{pending ? `Pick a partner for ${players.data?.players.find((p) => p.id === pending)?.display_name}` : 'Click two players to pair them'}</h3>
+                <div className="stack-sm">
+                  {players.data?.players
+                    .filter((p) => !pairs.some((x) => x.a === p.id || x.b === p.id))
+                    .map((p) => (
+                      <button
+                        key={p.id}
+                        className="drag-item"
+                        style={{ width: '100%', color: 'var(--text)', borderColor: pending === p.id ? 'var(--primary)' : undefined }}
+                        aria-pressed={pending === p.id}
+                        onClick={() => {
+                          if (!pending) setPending(p.id);
+                          else if (pending === p.id) setPending(null);
+                          else {
+                            setPairs([...pairs, { a: pending, b: p.id, name: '' }]);
+                            setPending(null);
+                          }
+                        }}
+                      >
+                        <Avatar mediaId={p.avatar_media_id} name={p.display_name} size={28} />
+                        <span className="grow" style={{ textAlign: 'left' }}>{p.display_name}</span>
+                        <span className="small muted">{p.faction_name}</span>
+                      </button>
+                    ))}
+                </div>
+              </div>
+              <div>
+                <h3 className="ui small muted">Teams ({pairs.length})</h3>
+                <div className="stack-sm">
+                  {pairs.map((x, i) => {
+                    const pa = players.data?.players.find((p) => p.id === x.a);
+                    const pb = players.data?.players.find((p) => p.id === x.b);
+                    return (
+                      <div key={x.a + x.b} className="drag-item">
+                        <span className="team-avatar">
+                          <Avatar mediaId={pa?.avatar_media_id} name={pa?.display_name ?? '?'} size={28} />
+                          <Avatar mediaId={pb?.avatar_media_id} name={pb?.display_name ?? '?'} size={28} />
+                        </span>
+                        <input type="text" className="grow" maxLength={60} placeholder={`${pa?.display_name} & ${pb?.display_name}`} value={x.name} onChange={(e) => setPairs(pairs.map((y, j) => (j === i ? { ...y, name: e.target.value } : y)))} aria-label="Team name (optional)" />
+                        <button className="btn sm ghost" onClick={() => setPairs(pairs.filter((_, j) => j !== i))} aria-label="Split team">
+                          Split
+                        </button>
+                      </div>
+                    );
+                  })}
+                  {!pairs.length && <p className="small muted">No teams yet.</p>}
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+        {step === 2 && config.teamSize <= 1 && (
           <div className="stack">
             <p className="small muted">
               Choose the players who are already signed up, in seeding order (drag to reorder). It's fine to add only yourself, or nobody: open registration at the last step, then send invitation links that join this tournament. {config.factionLock ? `${term.faction ?? 'Faction'}s are locked once the tournament starts.` : ''} Need someone who isn't listed? Add them in <Link to="/admin/people">Players & access</Link>.

@@ -27,7 +27,7 @@ export async function teamMembers(db: D1Database, tid: string): Promise<TeamMemb
   return all<TeamMember>(
     db,
     `SELECT pa.id participant_id, mp.id player_id, mp.display_name, mp.avatar_media_id, mp.user_id,
-            f.name faction_name, f.colour faction_colour, f.icon_preset faction_preset
+            f.name faction_name, f.colour faction_colour, f.icon_preset faction_preset, f.icon_media_id faction_icon_media_id
        FROM participants pa JOIN players tp ON tp.id = pa.player_id AND tp.team_id IS NOT NULL
        JOIN team_members tm ON tm.team_id = tp.team_id JOIN players mp ON mp.id = tm.player_id
        LEFT JOIN factions f ON f.id = mp.preferred_faction_id

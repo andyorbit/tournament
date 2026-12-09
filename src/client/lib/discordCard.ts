@@ -16,7 +16,7 @@ export interface CardSide {
   avatar?: string | null; // URL
   faction?: CardFaction | null;
   /** 2v2: the team's two players; their portraits share the frame, split diagonally. */
-  members?: { name: string; colour: string; avatar?: string | null }[] | null;
+  members?: { name: string; colour: string; avatar?: string | null; faction?: CardFaction | null }[] | null;
 }
 
 export interface CardTile {
@@ -161,8 +161,10 @@ function portraitPath(ctx: Ctx, x: number, y: number, s: number) {
   ctx.closePath();
 }
 function initials(name: string) {
-  const parts = name.trim().split(/\s+/);
-  return (parts.length > 1 ? parts[0][0] + parts[1][0] : name.slice(0, 2)).toUpperCase();
+  // Letters and digits only: "Warmaster (admin)" → "WA", not "W(".
+  const parts = name.replace(/\(.*?\)/g, ' ').trim().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  if (!parts.length) return '?';
+  return (parts.length > 1 ? parts[0][0] + parts[1][0] : parts[0].slice(0, 2)).toUpperCase();
 }
 
 /**
@@ -333,10 +335,12 @@ function layout(spec: CardSpec) {
 export async function drawCard(canvas: HTMLCanvasElement, spec: CardSpec, scale = 1.5) {
   await ensureCardFonts();
   const sides = [...spec.groups.flatMap((g) => g.tiles.flatMap((t) => [t.a, t.b])), ...(spec.hero ? [spec.hero.a, spec.hero.b] : [])];
+  const memberIcons = sides.flatMap((s) => (s.members ?? []).map((m) => m.faction?.icon));
   const imgs = await loadAll([
     spec.heroArt,
     spec.logo,
     ...sides.flatMap((s) => [s.avatar, s.faction?.icon, ...(s.members ?? []).map((m) => m.avatar)]),
+    ...memberIcons,
     ...(spec.roster ?? []).flatMap((r) => [r.avatar, r.faction?.icon, ...(r.members ?? []).map((m) => m.avatar)]),
     ...(spec.standings?.rows ?? []).flatMap((r) => [r.avatar, r.faction?.icon, ...(r.members ?? []).map((m) => m.avatar)]),
   ]);
@@ -581,7 +585,16 @@ function drawHero(ctx: Ctx, imgs: Images, h: NonNullable<CardSpec['hero']>, y: n
   const ay = y + 70;
   const axL = x + 70;
   const axR = x + w - 70 - HERO_AV;
-  const centreOf = (side: 'a' | 'b') => (side === 'a' ? axL + HERO_AV / 2 : axR + HERO_AV / 2);
+  const TEAM_AV = 172;
+  const TEAM_W = TEAM_AV * 2 + 14;
+  const team = (sd: CardSide) => (sd.members?.length ?? 0) >= 2;
+  const centreOf = (side: 'a' | 'b') => {
+    const t = team(side === 'a' ? h.a : h.b);
+    if (side === 'a') return t ? x + 36 + TEAM_W / 2 : axL + HERO_AV / 2;
+    return t ? x + w - 36 - TEAM_W / 2 : axR + HERO_AV / 2;
+  };
+  // Free space between the two sides, for the headline and score.
+  const innerW = centreOf('b') - centreOf('a') - (team(h.a) ? TEAM_W / 2 : HERO_AV / 2) - (team(h.b) ? TEAM_W / 2 : HERO_AV / 2);
 
   // god-rays behind the winner (or both for a draw)
   const rays = (cx: number, cy: number, col: string) => {
@@ -617,19 +630,40 @@ function drawHero(ctx: Ctx, imgs: Images, h: NonNullable<CardSpec['hero']>, y: n
   ctx.lineWidth = 2;
   ctx.strokeRect(x + 1, y + 1, w - 2, HERO_H - 2);
 
-  portrait(ctx, imgs, h.a, axL, ay, HERO_AV, gold, stateOf('a'));
-  portrait(ctx, imgs, h.b, axR, ay, HERO_AV, gold, stateOf('b'));
+  // Teams: each partner gets their own portrait and faction badge, side by side.
+  const drawSide = (sd: CardSide, side: 'a' | 'b') => {
+    if (!team(sd)) return portrait(ctx, imgs, sd, side === 'a' ? axL : axR, ay, HERO_AV, gold, stateOf(side));
+    const cx = centreOf(side);
+    const gap = 14;
+    const left = cx - TEAM_AV - gap / 2;
+    sd.members!.slice(0, 2).forEach((m, i) => {
+      const px = left + i * (TEAM_AV + gap);
+      portrait(ctx, imgs, { name: m.name, colour: m.colour, avatar: m.avatar, faction: m.faction ?? null }, px, ay + 18, TEAM_AV, gold, stateOf(side));
+      const st = stateOf(side);
+      ctx.fillStyle = st === 'lost' ? '#7d828a' : C.text;
+      fit(ctx, m.name.toUpperCase(), (z) => `700 ${z}px ${BODY}`, 18, 11, TEAM_AV, 1);
+      spaced(ctx, m.name.toUpperCase(), px + TEAM_AV / 2, ay + 18 + TEAM_AV + 28, 1, 'center');
+      if (m.faction?.name) {
+        ctx.fillStyle = st === 'lost' ? '#6f747a' : m.faction.colour;
+        ctx.font = `700 12px ${BODY}`;
+        spaced(ctx, m.faction.name.toUpperCase(), px + TEAM_AV / 2, ay + 18 + TEAM_AV + 46, 2, 'center');
+      }
+    });
+  };
+  drawSide(h.a, 'a');
+  drawSide(h.b, 'b');
 
   // names, result words and factions
   const nameBlock = (sd: CardSide, side: 'a' | 'b') => {
     const st = stateOf(side);
     const cx = centreOf(side);
-    const ny = ay + HERO_AV + 60;
+    const isTeam = team(sd);
+    const ny = ay + HERO_AV + (isTeam ? 86 : 60);
     ctx.fillStyle = st === 'won' ? mix(gold, '#ffffff', 0.4) : st === 'lost' ? '#8a8f96' : st === 'draw' ? SILVER : C.text;
-    fit(ctx, sd.name.toUpperCase(), (z) => `900 ${z}px ${HEAD}`, 34, 16, HERO_AV + 90, 1.5);
+    fit(ctx, sd.name.toUpperCase(), (z) => `900 ${z}px ${HEAD}`, isTeam ? 30 : 34, 14, isTeam ? TEAM_AV * 2 + 20 : HERO_AV + 90, 1.5);
     spaced(ctx, sd.name.toUpperCase(), cx, ny, 1.5, 'center');
     const word = st === 'won' ? 'VICTORY' : st === 'lost' ? 'DEFEATED' : st === 'draw' ? 'DRAW' : '';
-    const fac = sd.faction?.name?.toUpperCase();
+    const fac = isTeam ? '' : sd.faction?.name?.toUpperCase();
     ctx.font = `700 16px ${BODY}`;
     const line = [word, fac].filter(Boolean).join('  ·  ');
     if (line) {
@@ -643,10 +677,10 @@ function drawHero(ctx: Ctx, imgs: Images, h: NonNullable<CardSpec['hero']>, y: n
   // centre: headline, score, details
   const cx = x + w / 2;
   ctx.fillStyle = accent === gold ? goldText(gold) : SILVER;
-  fit(ctx, h.headline.toUpperCase(), (z) => `900 ${z}px ${HEAD}`, 26, 14, axR - (axL + HERO_AV) - 40, 2);
+  fit(ctx, h.headline.toUpperCase(), (z) => `900 ${z}px ${HEAD}`, 26, 14, innerW - 30, 2);
   spaced(ctx, h.headline.toUpperCase(), cx, ay + 40, 2, 'center');
   const centre = r.centre;
-  fit(ctx, centre, (z) => `900 ${z}px ${HEAD}`, 72, 30, axR - (axL + HERO_AV) - 60);
+  fit(ctx, centre, (z) => `900 ${z}px ${HEAD}`, 72, 30, innerW - 50);
   const bw = Math.max(170, ctx.measureText(centre).width + 50);
   ctx.save();
   ctx.shadowColor = hexA(isDraw ? SILVER : gold, 0.6);

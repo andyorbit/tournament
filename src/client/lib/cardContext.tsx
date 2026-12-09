@@ -32,7 +32,8 @@ export function useSigils(participants: Participant[]): { sigils: Record<string,
   const box = useRef<HTMLDivElement>(null);
   const [sigils, setSigils] = useState<Record<string, string>>({});
   // Keyed by a string so a new-but-equal participants array never re-runs the effect (no render loops).
-  const keyStr = [...new Set(participants.filter((p) => p.faction_name && !p.faction_icon_media_id).map((p) => `${p.faction_preset ?? ''}|${p.faction_colour ?? '#c9a24a'}`))].sort().join('~');
+  const all = [...participants, ...participants.flatMap((p) => (p.members ?? []) as unknown as Participant[])];
+  const keyStr = [...new Set(all.filter((p) => p.faction_name && !p.faction_icon_media_id).map((p) => `${p.faction_preset ?? ''}|${p.faction_colour ?? '#c9a24a'}`))].sort().join('~');
   const keys = useMemo(() => (keyStr ? keyStr.split('~') : []), [keyStr]);
   useEffect(() => {
     if (!keys.length) return;
@@ -82,7 +83,12 @@ export function cardContext(d: TournamentDetail, site: { theme: ThemeTokens } | 
       ? { name: p.faction_name, colour: p.faction_colour ?? '#c9a24a', icon: p.faction_icon_media_id ? mediaUrl(p.faction_icon_media_id, 'thumb') : sigils[`${p.faction_preset ?? ''}|${p.faction_colour ?? '#c9a24a'}`] ?? null }
       : null;
   const membersOf = (p: Participant | undefined) =>
-    p?.members?.map((m, i) => ({ name: m.display_name, colour: m.faction_colour ?? PLAYER_PALETTE[i], avatar: m.avatar_media_id ? mediaUrl(m.avatar_media_id, 'medium') : null })) ?? null;
+    p?.members?.map((m, i) => ({
+      name: m.display_name,
+      colour: m.faction_colour ?? PLAYER_PALETTE[i],
+      avatar: m.avatar_media_id ? mediaUrl(m.avatar_media_id, 'medium') : null,
+      faction: factionOf(m as unknown as Participant),
+    })) ?? null;
   const avatarOf = (p: Participant | undefined) => (p?.avatar_media_id ? mediaUrl(p.avatar_media_id, 'medium') : null);
   const side = (id: string | null): CardSide => {
     const p = id ? byId.get(id) : undefined;

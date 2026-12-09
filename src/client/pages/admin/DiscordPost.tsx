@@ -74,7 +74,7 @@ export function DiscordPostPanel({ d }: { d: TournamentDetail }) {
   // Faction emblems: uploaded icons, or the built-in sigils rendered off-screen and turned into images.
   const sigilBox = useRef<HTMLDivElement>(null);
   const [sigils, setSigils] = useState<Record<string, string>>({});
-  const sigilKeys = useMemo(() => [...new Set(d.participants.filter((p) => p.faction_name && !p.faction_icon_media_id).map((p) => `${p.faction_preset ?? ''}|${p.faction_colour ?? '#c9a24a'}`))], [d.participants]);
+  const sigilKeys = useMemo(() => [...new Set([...d.participants, ...d.participants.flatMap((p) => (p.members ?? []) as unknown as Participant[])].filter((p) => p.faction_name && !p.faction_icon_media_id).map((p) => `${p.faction_preset ?? ''}|${p.faction_colour ?? '#c9a24a'}`))], [d.participants]);
   useEffect(() => {
     const out: Record<string, string> = {};
     sigilBox.current?.querySelectorAll<HTMLElement>('[data-k]').forEach((el) => {

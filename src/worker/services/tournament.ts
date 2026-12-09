@@ -228,6 +228,10 @@ export async function generateLeague(db: D1Database, user: SessionUser, tid: str
   const sc = parseJson<LeagueStageConfig>(stage.config, null as never);
   const parts = (await getParticipants(db, tid)).filter((p) => p.status === 'active');
   if (parts.length < 2) throw new HttpError(400, 'too_few', 'Add at least two participants first');
+  if ((cfg.teamSize ?? 1) > 1) {
+    const solo = await first<{ n: number }>(db, "SELECT COUNT(*) n FROM participants pa JOIN players p ON p.id = pa.player_id WHERE pa.tournament_id = ? AND pa.status = 'active' AND p.team_id IS NULL", tid);
+    if (solo && solo.n > 0) throw new HttpError(409, 'unpaired', `This is a 2v2 tournament, but ${solo.n} player${solo.n === 1 ? ' is' : 's are'} entered on their own. Pair everyone into teams (Participants tab) or remove them, then generate fixtures.`);
+  }
   validateConfig(cfg, parts.length); // e.g. a six-player playoff format needs at least six players
   const existing = await all<MatchRow>(db, 'SELECT * FROM matches WHERE stage_id = ?', stage.id);
   const keep = existing.filter((m) => m.status === 'completed' || m.status === 'in_progress');
@@ -347,6 +351,10 @@ export async function addParticipant(
   }
   const existing = await first<{ id: string; status: string }>(db, 'SELECT id, status FROM participants WHERE tournament_id = ? AND player_id = ?', t.id, playerId);
   if (existing?.status === 'active') return { added: false, created: 0, newRounds: 0 };
+  if ((parseJson<TournamentConfig>(t.config, null as never).teamSize ?? 1) > 1) {
+    const pl = await first<{ team_id: string | null }>(db, 'SELECT team_id FROM players WHERE id = ?', playerId);
+    if (!pl?.team_id) throw new HttpError(400, 'team_event', 'This is a 2v2 tournament: players join as a team. Pair them with a partner instead.');
+  }
   let raisedMax: number | undefined;
   if (late.participants + 1 > late.maxParticipants) {
     if (opts.selfJoin) throw new HttpError(409, 'full', 'This tournament is full');

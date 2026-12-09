@@ -144,6 +144,8 @@ const createInput = z.object({
   description: z.string().max(4000).nullish(),
   config: tournamentConfigSchema,
   participants: z.array(z.object({ playerId: z.string().max(40), factionId: z.string().max(40).nullish() })).max(256),
+  /** Team events: pairs to enter as teams (instead of participants). */
+  teams: z.array(z.object({ a: z.string().max(40), b: z.string().max(40), name: z.string().trim().max(60).nullish() })).max(64).optional(),
   startsAt: z.string().datetime().nullish(),
   status: z.enum(['draft', 'registration_open', 'scheduled', 'active']).optional(),
   generate: z.boolean().optional(),
@@ -152,8 +154,27 @@ const createInput = z.object({
 tournaments.post('/', async (c) => {
   const u = requireRole(c, 'admin');
   const b = await body(c, createInput);
-  const id = await createTournament(c.env.DB, u, { gameId: b.gameId, name: b.name, description: b.description ?? undefined, config: b.config as TournamentConfig, playerIds: b.participants.map((p) => ({ playerId: p.playerId, factionId: p.factionId ?? null })), startsAt: b.startsAt ?? null, status: b.status });
-  if (b.generate && b.participants.length >= 2) {
+  const teamEvent = (b.config.teamSize ?? 1) > 1;
+  if (teamEvent && b.participants.length) throw new HttpError(400, 'team_event', 'In a 2v2 tournament players enter as teams. Pair them up, or open registration so they can pick partners.');
+  const teams = teamEvent ? b.teams ?? [] : [];
+  // Teams are added after the tournament exists, so it is created as a draft first when launching.
+  const id = await createTournament(c.env.DB, u, { gameId: b.gameId, name: b.name, description: b.description ?? undefined, config: b.config as TournamentConfig, playerIds: b.participants.map((p) => ({ playerId: p.playerId, factionId: p.factionId ?? null })), startsAt: b.startsAt ?? null, status: teamEvent && b.status === 'active' ? 'draft' : b.status });
+  if (teams.length) {
+    const used = new Set<string>();
+    for (const x of teams) {
+      if (used.has(x.a) || used.has(x.b)) throw new HttpError(400, 'validation', 'A player can only be in one team');
+      used.add(x.a).add(x.b);
+      const tr = await first<TournamentRow>(c.env.DB, 'SELECT * FROM tournaments WHERE id = ?', id);
+      await createTeam(c.env.DB, u, tr!, x.a, x.b, { name: x.name ?? null, staff: true });
+    }
+    if (b.status === 'active') {
+      validateConfig(b.config as TournamentConfig, teams.length);
+      await run(c.env.DB, "UPDATE tournaments SET status = 'active' WHERE id = ?", id);
+    }
+  }
+  const entrants = teamEvent ? teams.length : b.participants.length;
+  if (b.status === 'active' && teamEvent && entrants < 2) throw new HttpError(400, 'too_few', 'Pair at least two teams before launching, or open registration instead.');
+  if (b.generate && entrants >= 2) {
     // Knockout-only tournaments have no league: their bracket is drawn straight away from the seeds.
     if (b.config.stages[0].type === 'round_robin') await generateLeague(c.env.DB, u, id);
     else await generatePlayoffs(c.env.DB, u, id);
