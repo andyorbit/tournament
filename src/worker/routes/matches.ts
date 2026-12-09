@@ -264,3 +264,34 @@ notesRoutes.post('/reactions', async (c) => {
   if (!del.meta.changes) await run(c.env.DB, 'INSERT INTO reactions (entity_type, entity_id, user_id, emoji) VALUES (?,?,?,?)', b.entityType, b.entityId, u.id, b.emoji);
   return c.json({ ok: true, active: !del.meta.changes });
 });
+
+/**
+ * Post the picture card for a just-finished match to the results channel. The player who
+ * reported (either side, or a team member) or staff may post it once, within 30 minutes.
+ * The plain-text Discord result post waits briefly for this and is skipped if it arrives.
+ */
+matches.post('/:id/result-card', async (c) => {
+  const u = requireUser(c);
+  const { m, t } = await loadMatch(c, c.req.param('id'));
+  if (!(await canActOnMatch(c.env.DB, u, m))) throw new HttpError(403, 'forbidden', 'Only the players in this match can post its result');
+  await rateLimit(c, 'result-card', 10, 600, u.id);
+  if (m.status !== 'completed' || !m.completed_at) throw new HttpError(409, 'not_completed', 'This match has no result yet');
+  const staff = hasRole(u, 'moderator');
+  if (!staff && Date.now() - Date.parse(m.completed_at) > 30 * 60_000) throw new HttpError(409, 'too_late', 'Result cards can be posted for 30 minutes after the result');
+  const done = await first(c.env.DB, "SELECT 1 FROM audit_log WHERE action = 'discord.result_card' AND entity_id = ?", m.id);
+  if (done && !staff) throw new HttpError(409, 'already_posted', 'The result card for this match has already been posted');
+  if (t.is_sandbox) throw new HttpError(409, 'sandbox', 'Sandboxes never post to Discord');
+  const cfg = parseJson<Record<string, string>>(t.discord, {});
+  const url = cfg.resultsWebhook || cfg.announceWebhook;
+  const { isDiscordWebhook } = await import('../services/notify');
+  if (!url || !isDiscordWebhook(url)) throw new HttpError(400, 'not_configured', 'This tournament has no Discord channel set up');
+  const form = await c.req.formData().catch(() => null);
+  const { readCardImage, postCardToDiscord } = await import('./notifications');
+  const buf = await readCardImage(form?.get('image'));
+  const parts = await getParticipants(c.env.DB, t.id);
+  const nameOf = (id: string | null) => parts.find((p) => p.id === id)?.display_name ?? '?';
+  const title = `${m.round_label ?? 'Result'}: ${nameOf(m.participant_a)} vs ${nameOf(m.participant_b)}`;
+  await postCardToDiscord(url, buf, title, `${c.env.APP_URL}/matches/${m.id}`);
+  await audit(c.env.DB, t.community_id, u.id, 'discord.result_card', 'match', m.id, undefined, { tournamentId: t.id });
+  return c.json({ ok: true });
+});

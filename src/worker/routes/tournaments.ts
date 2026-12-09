@@ -57,7 +57,7 @@ function publicTournament(t: TournamentRow, isAdmin: boolean) {
     isSandbox: !!t.is_sandbox,
     isDemo: !!t.is_demo,
     version: t.version,
-    discord: { guildUrl: discord.guildUrl ?? null, rooms: discord.rooms ?? [], ...(isAdmin ? { announceWebhook: discord.announceWebhook ?? '', resultsWebhook: discord.resultsWebhook ?? '' } : {}) },
+    discord: { guildUrl: discord.guildUrl ?? null, rooms: discord.rooms ?? [], posting: !t.is_sandbox && !!(discord.resultsWebhook || discord.announceWebhook), ...(isAdmin ? { announceWebhook: discord.announceWebhook ?? '', resultsWebhook: discord.resultsWebhook ?? '' } : {}) },
   };
 }
 
@@ -153,7 +153,11 @@ tournaments.post('/', async (c) => {
   const u = requireRole(c, 'admin');
   const b = await body(c, createInput);
   const id = await createTournament(c.env.DB, u, { gameId: b.gameId, name: b.name, description: b.description ?? undefined, config: b.config as TournamentConfig, playerIds: b.participants.map((p) => ({ playerId: p.playerId, factionId: p.factionId ?? null })), startsAt: b.startsAt ?? null, status: b.status });
-  if (b.generate && b.participants.length >= 2) await generateLeague(c.env.DB, u, id);
+  if (b.generate && b.participants.length >= 2) {
+    // Knockout-only tournaments have no league: their bracket is drawn straight away from the seeds.
+    if (b.config.stages[0].type === 'round_robin') await generateLeague(c.env.DB, u, id);
+    else await generatePlayoffs(c.env.DB, u, id);
+  }
   if (b.status === 'active') {
     await emitEvent(c.env.DB, { communityId: u.communityId, tournamentId: id, type: 'tournament_started', entityId: id });
     await activity(c.env.DB, { communityId: u.communityId, tournamentId: id, kind: 'tournament_launched', actorId: u.id, entityType: 'tournament', entityId: id });

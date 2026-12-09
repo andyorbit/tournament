@@ -371,3 +371,28 @@ describe('late entry', () => {
     expect(leagueProgressPercent([])).toBe(0);
   });
 });
+
+describe('formats for any number of players', () => {
+  it('offers only formats that fit, and every one builds a valid config', async () => {
+    const { formatChoices, buildFormat } = await import('../src/shared/formats');
+    const { tournamentConfigSchema } = await import('../src/shared/schemas');
+    for (let n = 2; n <= 16; n++) {
+      const choices = formatChoices({ n, encounters: 1 });
+      expect(choices.some((c) => c.recommended)).toBe(true);
+      if (n < 6) expect(choices.some((c) => c.id === 'league_wildcard6')).toBe(false);
+      for (const c of choices) {
+        const cfg = buildFormat(c.id, { n, encounters: 2, bestOf: 3, finalBestOf: 5, teamSize: 1, flat: true });
+        expect(tournamentConfigSchema.safeParse(cfg).success).toBe(true);
+        for (const s of cfg.stages) if (s.type === 'bracket') expect(() => buildBracket(s)).not.toThrow();
+        expect(cfg.maxParticipants).toBe(n);
+      }
+    }
+  });
+  it('two players: head-to-head series and single decider', async () => {
+    const { formatChoices } = await import('../src/shared/formats');
+    const c = formatChoices({ n: 2, encounters: 3 });
+    expect(c.map((x) => x.id)).toEqual(['league', 'knockout']);
+    expect(c[0].matches).toBe(3);
+    expect(c[1].matches).toBe(1);
+  });
+});

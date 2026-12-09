@@ -1,5 +1,6 @@
 import { StrictMode, Suspense, lazy, useEffect, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
+import { ResultCardPoster } from './components/ResultCardPoster';
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import '@fontsource/cinzel/400.css';
 import '@fontsource/cinzel/700.css';
@@ -57,6 +58,7 @@ function App() {
       <ScrollTop />
       <Gate>
         <Layout>
+          <ResultCardPoster />
           <Suspense fallback={<Loading />}>
             <Routes>
               <Route path="/" element={<Home />} />

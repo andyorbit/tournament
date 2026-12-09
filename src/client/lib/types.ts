@@ -116,7 +116,7 @@ export interface TournamentSummary {
   isSandbox: boolean;
   isDemo: boolean;
   version: number;
-  discord: { guildUrl: string | null; rooms: { name: string; url?: string }[]; announceWebhook?: string; resultsWebhook?: string };
+  discord: { guildUrl: string | null; posting?: boolean; rooms: { name: string; url?: string }[]; announceWebhook?: string; resultsWebhook?: string };
   participantCount?: number;
   played?: number;
   totalMatches?: number;

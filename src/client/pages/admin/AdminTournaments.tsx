@@ -4,6 +4,7 @@ import { api, ApiError, del, mediaUrl, put, useApi } from '../../lib/api';
 import { useApp } from '../../lib/app';
 import type { TournamentConfig } from '../../../shared/engine/types';
 import { defaultTournamentConfig } from '../../../shared/defaults';
+import { buildFormat, formatChoices, type FormatId, type FormatOptions } from '../../../shared/formats';
 import { ConfigEditor, OrderedList } from './ConfigEditor';
 import { Avatar, Confirm, ErrorState, Loading, MatchCard, PartAvatar, SectionTitle, StatusBadge, statusLabel, Sigil } from '../../components/ui';
 import { MediaPicker } from '../../components/media';
@@ -79,6 +80,19 @@ export function TournamentWizard() {
   const [gameId, setGameId] = useState('');
   const game = useApi<{ game: GameFull }>(gameId ? `/api/games/${gameId}` : null);
   const [templateId, setTemplateId] = useState('');
+  const [fmt, setFmt] = useState<FormatOptions>({ n: 4, encounters: 1, bestOf: 1, finalBestOf: 1, teamSize: 1, flat: true });
+  const pickFormat = (id: FormatId, o: FormatOptions = fmt) => {
+    setFmt(o);
+    setTemplateId(id);
+    setConfig(buildFormat(id, o));
+  };
+  const setFmtOpt = (p: Partial<FormatOptions>) => {
+    const o = { ...fmt, ...p };
+    const ids = formatChoices(o).map((f) => f.id);
+    // Keep the chosen format if it still fits the new size, otherwise pick the recommended one.
+    const keep = ids.includes(templateId as FormatId) ? (templateId as FormatId) : formatChoices(o).find((f) => f.recommended)!.id;
+    pickFormat(keep, o);
+  };
   const [advanced, setAdvanced] = useState(false);
   const [name, setName] = useState('');
   const [desc, setDesc] = useState('');
@@ -95,12 +109,9 @@ export function TournamentWizard() {
     if (!gameId && games.data?.games[0]) setGameId(games.data.games[0].id);
   }, [games.data, gameId]);
   useEffect(() => {
-    const t = game.data?.game.templates.find((x) => x.id === templateId) ?? game.data?.game.templates[0];
-    if (t && !templateId) {
-      setTemplateId(t.id);
-      setConfig(structuredClone(t.config));
-    }
-  }, [game.data, templateId]);
+    if (!templateId) pickFormat(formatChoices(fmt).find((f) => f.recommended)!.id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [templateId]);
   // Autosave the wizard as a local draft.
   useEffect(() => {
     localStorage.setItem('wizard-draft', JSON.stringify({ gameId, templateId, name, desc, startsAt, picked, config, heroArt, step }));
@@ -182,19 +193,81 @@ export function TournamentWizard() {
                 ))}
               </select>
             </div>
-            <label>Template</label>
+            <div className="grid grid-3">
+              <div className="field">
+                <label htmlFor="fn">How many {fmt.teamSize > 1 ? 'teams' : 'players'}?</label>
+                <input id="fn" type="number" min={2} max={64} value={fmt.n} onChange={(e) => setFmtOpt({ n: Math.max(2, Math.min(64, +e.target.value || 2)) })} />
+                <div className="hint">Roughly is fine — you can add people later.</div>
+              </div>
+              <div className="field">
+                <label htmlFor="ft">Match type</label>
+                <select id="ft" value={fmt.teamSize} onChange={(e) => setFmtOpt({ teamSize: +e.target.value })}>
+                  <option value={1}>1v1</option>
+                  <option value={2}>2v2 (players pick partners)</option>
+                </select>
+              </div>
+              <div className="field">
+                <label htmlFor="fe">Each pair meets</label>
+                <select id="fe" value={fmt.encounters} onChange={(e) => setFmtOpt({ encounters: +e.target.value })} disabled={templateId === 'knockout'}>
+                  {[1, 2, 3, 4].map((x) => (
+                    <option key={x} value={x}>{x === 1 ? 'Once' : x === 2 ? 'Twice' : `${x} times`}</option>
+                  ))}
+                </select>
+              </div>
+              <div className="field">
+                <label htmlFor="fb">Match length</label>
+                <select id="fb" value={fmt.bestOf} onChange={(e) => setFmtOpt({ bestOf: +e.target.value })}>
+                  {[1, 3, 5].map((x) => (
+                    <option key={x} value={x}>{x === 1 ? 'Single game' : `Best of ${x}`}</option>
+                  ))}
+                </select>
+              </div>
+              <div className="field">
+                <label htmlFor="ff">Final</label>
+                <select id="ff" value={fmt.finalBestOf} onChange={(e) => setFmtOpt({ finalBestOf: +e.target.value })} disabled={templateId === 'league'}>
+                  {[1, 3, 5].map((x) => (
+                    <option key={x} value={x}>{x === 1 ? 'Single game' : `Best of ${x}`}</option>
+                  ))}
+                </select>
+              </div>
+              <div className="field">
+                <label htmlFor="fo">League fixtures</label>
+                <select id="fo" value={fmt.flat ? 'open' : 'rounds'} onChange={(e) => setFmtOpt({ flat: e.target.value === 'open' })} disabled={templateId === 'knockout'}>
+                  <option value="open">Open pool: play whenever</option>
+                  <option value="rounds">In rounds</option>
+                </select>
+              </div>
+            </div>
+            <label>Format</label>
             <div className="grid grid-2">
-              {game.data?.game.templates.map((t) => (
-                <button key={t.id} className={`plate tight`} style={{ textAlign: 'left', cursor: 'pointer', borderColor: t.id === templateId ? 'var(--primary)' : undefined, color: 'var(--text)' }} onClick={() => { setTemplateId(t.id); setConfig(structuredClone(t.config)); }} aria-pressed={t.id === templateId}>
-                  <strong>{t.name}</strong>
-                  <div className="small muted">{t.description}</div>
+              {formatChoices(fmt).map((f) => (
+                <button key={f.id} className="plate tight" style={{ textAlign: 'left', cursor: 'pointer', borderColor: f.id === templateId ? 'var(--primary)' : undefined, color: 'var(--text)' }} onClick={() => pickFormat(f.id)} aria-pressed={f.id === templateId}>
+                  <div className="row between">
+                    <strong>{f.name}</strong>
+                    <span className="row" style={{ gap: 6 }}>
+                      {f.recommended && <span className="badge gold">Suggested</span>}
+                      <span className="badge">{f.matches} match{f.matches === 1 ? '' : 'es'}</span>
+                    </span>
+                  </div>
+                  <div className="small muted">{f.description}</div>
                 </button>
               ))}
-              <button className="plate tight" style={{ textAlign: 'left', cursor: 'pointer', color: 'var(--text)', borderColor: templateId === 'blank' ? 'var(--primary)' : undefined }} onClick={() => { setTemplateId('blank'); setConfig(defaultTournamentConfig()); setAdvanced(true); }}>
-                <strong>Start from defaults</strong>
-                <div className="small muted">Configure every stage yourself.</div>
-              </button>
             </div>
+            <details>
+              <summary className="small muted">Saved templates and blank setup</summary>
+              <div className="grid grid-2" style={{ marginTop: '0.75rem' }}>
+                {game.data?.game.templates.map((t) => (
+                  <button key={t.id} className="plate tight" style={{ textAlign: 'left', cursor: 'pointer', borderColor: t.id === templateId ? 'var(--primary)' : undefined, color: 'var(--text)' }} onClick={() => { setTemplateId(t.id); setConfig(structuredClone(t.config)); }} aria-pressed={t.id === templateId}>
+                    <strong>{t.name}</strong>
+                    <div className="small muted">{t.description}</div>
+                  </button>
+                ))}
+                <button className="plate tight" style={{ textAlign: 'left', cursor: 'pointer', color: 'var(--text)', borderColor: templateId === 'blank' ? 'var(--primary)' : undefined }} onClick={() => { setTemplateId('blank'); setConfig(defaultTournamentConfig()); setAdvanced(true); }}>
+                  <strong>Start from defaults</strong>
+                  <div className="small muted">Configure every stage yourself.</div>
+                </button>
+              </div>
+            </details>
           </div>
         )}
         {step === 1 && (

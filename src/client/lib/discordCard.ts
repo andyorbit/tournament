@@ -59,6 +59,8 @@ export interface CardSpec {
   stamp?: { big: string; small?: string } | null;
   roster?: (CardSide & { seed: number })[] | null;
   groups: CardGroup[];
+  /** A single result shown large at the top (result cards). */
+  hero?: { a: CardSide; b: CardSide; result: NonNullable<CardTile['result']>; headline: string; lines: string[] } | null;
   standings?: { rows: CardStandingRow[]; qualifyCount?: number; title?: string } | null;
   footerLeft?: string;
   footerRight?: string;
@@ -312,11 +314,14 @@ export async function ensureCardFonts() {
 }
 
 const AV = 84; // tile portrait size
+const HERO_H = 420;
+const HERO_AV = 230;
 
 function layout(spec: CardSpec) {
   const hasTimes = spec.groups.some((g) => g.tiles.some((t) => t.when || t.result?.note));
   const tileH = 166 + (hasTimes ? 18 : 0);
   let h = 44 + 130;
+  if (spec.hero) h += 24 + HERO_H;
   if (spec.roster?.length) h += 22 + 76;
   h += 30;
   for (const g of spec.groups) h += Math.ceil(g.tiles.length / 3) * (tileH + 14) + (g.big || g.caption ? 0 : 0);
@@ -327,7 +332,7 @@ function layout(spec: CardSpec) {
 
 export async function drawCard(canvas: HTMLCanvasElement, spec: CardSpec, scale = 1.5) {
   await ensureCardFonts();
-  const sides = spec.groups.flatMap((g) => g.tiles.flatMap((t) => [t.a, t.b]));
+  const sides = [...spec.groups.flatMap((g) => g.tiles.flatMap((t) => [t.a, t.b])), ...(spec.hero ? [spec.hero.a, spec.hero.b] : [])];
   const imgs = await loadAll([
     spec.heroArt,
     spec.logo,
@@ -392,6 +397,12 @@ export async function drawCard(canvas: HTMLCanvasElement, spec: CardSpec, scale 
   y += 130;
   ctx.fillStyle = hexA(gold, 0.33);
   ctx.fillRect(PAD, y, W - PAD * 2, 1);
+
+  if (spec.hero) {
+    y += 24;
+    drawHero(ctx, imgs, spec.hero, y, C, gold);
+    y += HERO_H;
+  }
 
   // Roster with portraits
   if (spec.roster?.length) {
@@ -547,6 +558,114 @@ export async function drawCard(canvas: HTMLCanvasElement, spec: CardSpec, scale 
   if (spec.footerLeft) richLine(ctx, spec.footerLeft.toUpperCase(), PAD, y, 'left', C.muted, goldLight);
   if (spec.footerRight) richLine(ctx, spec.footerRight.toUpperCase(), W - PAD, y, 'right', C.muted, goldLight);
 }
+
+function drawHero(ctx: Ctx, imgs: Images, h: NonNullable<CardSpec['hero']>, y: number, C: CardSpec['colours'], gold: string) {
+  const x = PAD;
+  const w = W - PAD * 2;
+  const r = h.result;
+  const isDraw = r.winner === 'draw';
+  const stateOf = (side: 'a' | 'b'): 'won' | 'lost' | 'draw' | 'none' => (r.winner === null ? 'none' : isDraw ? 'draw' : r.winner === side ? 'won' : 'lost');
+  const accent = isDraw ? SILVER : gold;
+
+  // panel
+  ctx.save();
+  ctx.shadowColor = hexA(accent.startsWith('#') ? accent : '#c9a24a', 0.35);
+  ctx.shadowBlur = 40;
+  const pg = ctx.createLinearGradient(0, y, 0, y + HERO_H);
+  pg.addColorStop(0, mix(C.surface, '#000000', 0.1));
+  pg.addColorStop(1, mix(C.surface, '#000000', 0.45));
+  ctx.fillStyle = pg;
+  ctx.fillRect(x, y, w, HERO_H);
+  ctx.restore();
+
+  const ay = y + 70;
+  const axL = x + 70;
+  const axR = x + w - 70 - HERO_AV;
+  const centreOf = (side: 'a' | 'b') => (side === 'a' ? axL + HERO_AV / 2 : axR + HERO_AV / 2);
+
+  // god-rays behind the winner (or both for a draw)
+  const rays = (cx: number, cy: number, col: string) => {
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(x, y, w, HERO_H);
+    ctx.clip();
+    const rg = ctx.createRadialGradient(cx, cy, 10, cx, cy, 330);
+    rg.addColorStop(0, hexA(col, 0.45));
+    rg.addColorStop(1, hexA(col, 0));
+    ctx.fillStyle = rg;
+    for (let i = 0; i < 18; i++) {
+      const a0 = (i / 18) * Math.PI * 2;
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      ctx.arc(cx, cy, 340, a0, a0 + Math.PI / 36);
+      ctx.closePath();
+      ctx.fill();
+    }
+    const glow = ctx.createRadialGradient(cx, cy, 0, cx, cy, 260);
+    glow.addColorStop(0, hexA(col, 0.28));
+    glow.addColorStop(1, hexA(col, 0));
+    ctx.fillStyle = glow;
+    ctx.fillRect(x, y, w, HERO_H);
+    ctx.restore();
+  };
+  if (r.winner === 'a' || r.winner === 'b') rays(centreOf(r.winner), ay + HERO_AV / 2, gold);
+  if (isDraw) {
+    rays(centreOf('a'), ay + HERO_AV / 2, SILVER);
+    rays(centreOf('b'), ay + HERO_AV / 2, SILVER);
+  }
+  ctx.strokeStyle = hexA(accent.startsWith('#') ? accent : '#c9a24a', 0.8);
+  ctx.lineWidth = 2;
+  ctx.strokeRect(x + 1, y + 1, w - 2, HERO_H - 2);
+
+  portrait(ctx, imgs, h.a, axL, ay, HERO_AV, gold, stateOf('a'));
+  portrait(ctx, imgs, h.b, axR, ay, HERO_AV, gold, stateOf('b'));
+
+  // names, result words and factions
+  const nameBlock = (sd: CardSide, side: 'a' | 'b') => {
+    const st = stateOf(side);
+    const cx = centreOf(side);
+    const ny = ay + HERO_AV + 44;
+    ctx.fillStyle = st === 'won' ? mix(gold, '#ffffff', 0.4) : st === 'lost' ? '#8a8f96' : st === 'draw' ? SILVER : C.text;
+    fit(ctx, sd.name.toUpperCase(), (z) => `900 ${z}px ${HEAD}`, 34, 16, HERO_AV + 90, 1.5);
+    spaced(ctx, sd.name.toUpperCase(), cx, ny, 1.5, 'center');
+    const word = st === 'won' ? 'VICTORY' : st === 'lost' ? 'DEFEATED' : st === 'draw' ? 'DRAW' : '';
+    const fac = sd.faction?.name?.toUpperCase();
+    ctx.font = `700 16px ${BODY}`;
+    const line = [word, fac].filter(Boolean).join('  ·  ');
+    if (line) {
+      ctx.fillStyle = st === 'won' ? gold : st === 'lost' ? '#6f747a' : st === 'draw' ? SILVER : C.muted;
+      spaced(ctx, line, cx, ny + 26, 3, 'center');
+    }
+  };
+  nameBlock(h.a, 'a');
+  nameBlock(h.b, 'b');
+
+  // centre: headline, score, details
+  const cx = x + w / 2;
+  ctx.fillStyle = accent === gold ? goldText(gold) : SILVER;
+  fit(ctx, h.headline.toUpperCase(), (z) => `900 ${z}px ${HEAD}`, 26, 14, axR - (axL + HERO_AV) - 40, 2);
+  spaced(ctx, h.headline.toUpperCase(), cx, ay + 40, 2, 'center');
+  const centre = r.centre;
+  fit(ctx, centre, (z) => `900 ${z}px ${HEAD}`, 72, 30, axR - (axL + HERO_AV) - 60);
+  const bw = Math.max(170, ctx.measureText(centre).width + 50);
+  ctx.save();
+  ctx.shadowColor = hexA(isDraw ? SILVER : gold, 0.6);
+  ctx.shadowBlur = 24;
+  ctx.fillStyle = isDraw ? hexA(SILVER, 0.1) : hexA(gold, 0.14);
+  ctx.fillRect(cx - bw / 2, ay + 70, bw, 100);
+  ctx.restore();
+  ctx.strokeStyle = isDraw ? hexA(SILVER, 0.8) : hexA(gold, 0.9);
+  ctx.lineWidth = 2;
+  ctx.strokeRect(cx - bw / 2, ay + 70, bw, 100);
+  ctx.fillStyle = isDraw ? SILVER : goldText(gold);
+  ctx.textAlign = 'center';
+  ctx.fillText(centre, cx, ay + 145);
+  ctx.textAlign = 'left';
+  ctx.fillStyle = C.muted;
+  ctx.font = `600 17px ${BODY}`;
+  h.lines.forEach((l, i) => spaced(ctx, l.toUpperCase(), cx, ay + 212 + i * 24, 2.5, 'center'));
+}
+const goldText = (gold: string) => mix(gold, '#ffffff', 0.35);
 
 function drawStamp(ctx: Ctx, stamp: NonNullable<CardSpec['stamp']>, cx: number, cy: number, stampW: number, C: CardSpec['colours']) {
   ctx.save();

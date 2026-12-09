@@ -385,6 +385,16 @@ async function sendDiscord(env: Env, d: DeliveryRow, content: string, vars: Temp
   const cfg = parseJson<{ announceWebhook?: string; resultsWebhook?: string }>(t?.discord, {});
   const hook = ['match_completed', 'result_amended'].includes(d.trigger) ? cfg.resultsWebhook || cfg.announceWebhook : cfg.announceWebhook;
   if (!hook || !isDiscordWebhook(hook)) return { ok: false, skipped: 'Discord webhook not configured' };
+  // Results: the reporter's browser posts a picture card. Give it a few minutes; skip the text if it arrived.
+  if (d.trigger === 'match_completed' && d.match_id) {
+    const card = await first(env.DB, "SELECT 1 FROM audit_log WHERE action = 'discord.result_card' AND entity_id = ?", d.match_id);
+    if (card) return { ok: false, skipped: 'Picture card posted instead' };
+    const m = await first<{ completed_at: string | null }>(env.DB, 'SELECT completed_at FROM matches WHERE id = ?', d.match_id);
+    if (m?.completed_at && Date.now() - Date.parse(m.completed_at) < 3 * 60_000) {
+      await run(env.DB, "UPDATE deliveries SET status = 'pending', next_attempt_at = ? WHERE id = ?", new Date(Date.now() + 60_000).toISOString(), d.id);
+      return { ok: false, skipped: '__deferred__' };
+    }
+  }
   // Mentions restricted to the match participants' linked Discord accounts.
   let mentions: string[] = [];
   if (d.match_id) {

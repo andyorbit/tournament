@@ -4,14 +4,16 @@ import { useApp } from '../../lib/app';
 import { artUrl, mergeTheme } from '../../lib/theme';
 import { heroArt } from '../tournamentShared';
 import { SectionTitle, Sigil } from '../../components/ui';
+import { cardContext, resultCardSpec } from '../../lib/cardContext';
 import { mediaUrl } from '../../lib/api';
 import { canvasToPng, drawCard, PLAYER_PALETTE, svgToDataUrl, type CardFaction, type CardGroup, type CardSide, type CardSpec, type CardTile } from '../../lib/discordCard';
 import type { Match, Participant, TournamentDetail } from '../../lib/types';
 
-type Kind = 'fixtures' | 'results' | 'standings' | 'playoffs';
+type Kind = 'match' | 'fixtures' | 'results' | 'standings' | 'playoffs';
 const ROMAN = ['I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X', 'XI', 'XII', 'XIII', 'XIV', 'XV', 'XVI', 'XVII', 'XVIII', 'XIX', 'XX'];
 const roman = (n: number) => ROMAN[n - 1] ?? String(n);
 const KINDS: { k: Kind; label: string; hint: string }[] = [
+  { k: 'match', label: 'Single result', hint: 'One battle, big: portraits, factions, the updated board and table' },
   { k: 'fixtures', label: 'Fixtures', hint: 'Who plays whom, by round' },
   { k: 'results', label: 'Results', hint: 'Winners highlighted, with standings' },
   { k: 'standings', label: 'Standings', hint: 'The league table on its own' },
@@ -36,6 +38,7 @@ interface Options {
   showPlayed: boolean;
   showOpen: boolean;
   recent: number;
+  matchId: string;
 }
 
 const played = (m: Match) => m.status === 'completed';
@@ -110,9 +113,17 @@ export function DiscordPostPanel({ d }: { d: TournamentDetail }) {
     const b = bracketStage?.config as { format?: string } | undefined;
     if (b?.format === 'wildcard_six') return d.participants.filter((p) => p.status === 'active').length <= 6 ? 'League sets the seeds → *1v6 · 2v5 · 3v4* → Semis → *Final*' : 'Top 6 → *1v6 · 2v5 · 3v4* → Semis → *Final*';
     if (b?.format === 'top_two_bye') return 'Top 2 skip ahead → *Qualifiers* → Semis → *Final*';
+    if (b?.format === 'single_elimination') {
+      const q = (bracketStage?.config as { qualifiers?: number }).qualifiers ?? 2;
+      if (!leagueStage) return "Knockout · *lose and you're out*";
+      return q === 2 ? 'Top 2 → *the Final*' : q === 4 ? 'Top 4 → *Semi-finals* → *Final*' : `Top ${q} → *Quarter-finals* → Semis → *Final*`;
+    }
+    if (!bracketStage) return 'Top of the table is *champion*';
     return site?.theme.siteName ?? '';
   })();
 
+  const allPlayed = [...league, ...playoffs].filter((m) => played(m) && m.participant_a && m.participant_b).sort((a, b) => (b.completed_at ?? '').localeCompare(a.completed_at ?? ''));
+  const lastPlayed = allPlayed[0];
   const defaults = (kind: Kind): Options => {
     const latestPlayed = Math.max(0, ...league.filter(played).map((m) => m.round));
     const unplayedRounds = roundNos.filter((r) => league.some((m) => m.round === r && !played(m)));
@@ -129,8 +140,11 @@ export function DiscordPostPanel({ d }: { d: TournamentDetail }) {
       showPlayed: true,
       showOpen: true,
       recent: 0,
+      matchId: lastPlayed?.id ?? '',
     };
     switch (kind) {
+      case 'match':
+        return { ...base, rounds: [], roster: false, standings: true, subtitle: '', channel: d.tournament.discord.resultsWebhook ? 'resultsWebhook' : 'announceWebhook' };
       case 'fixtures': {
         if (flat) return { ...base, rounds: roundNos, roster: true, standings: false, subtitle: `Open league · ${total} battles · play any fixture whenever you're both free` };
         const rounds = unplayedRounds.length ? unplayedRounds : roundNos;
@@ -148,10 +162,14 @@ export function DiscordPostPanel({ d }: { d: TournamentDetail }) {
         return { ...base, rounds: [], roster: false, standings: false, subtitle: 'Playoffs · the road to the Final', stamp: 'Playoffs' };
     }
   };
-  const [o, setO] = useState<Options>(() => defaults('fixtures'));
+  const [o, setO] = useState<Options>(() => defaults(lastPlayed ? 'match' : 'fixtures'));
   const set = (p: Partial<Options>) => setO((x) => ({ ...x, ...p }));
 
   const spec: CardSpec = useMemo(() => {
+    if (o.kind === 'match') {
+      const r = resultCardSpec(cardContext(d, site, sigils), o.matchId, { standings: o.standings });
+      if (r) return { ...r, title: o.title || r.title, subtitle: o.subtitle || r.subtitle, footerLeft: o.footerLeft, footerRight: o.footerRight };
+    }
     const theme = mergeTheme(site?.theme, d.game?.theme, d.tournament.theme);
     const groups: CardGroup[] = [];
     const tileOf = (m: Match): CardTile => ({
@@ -253,7 +271,7 @@ export function DiscordPostPanel({ d }: { d: TournamentDetail }) {
       const blob = await canvasToPng(canvas.current!);
       const fd = new FormData();
       fd.append('image', blob, 'card.png');
-      const page = { fixtures: '/fixtures', results: '/fixtures', standings: '/standings', playoffs: '/playoffs' }[o.kind];
+      const page = { match: `/fixtures`, fixtures: '/fixtures', results: '/fixtures', standings: '/standings', playoffs: '/playoffs' }[o.kind];
       fd.append('meta', JSON.stringify({ tournamentId: d.tournament.id, channel: o.channel, title: `${o.title || d.tournament.name} — ${KINDS.find((k) => k.k === o.kind)!.label}`, message: o.message, url: page }));
       const res = await fetch('/api/admin/discord/card', { method: 'POST', body: fd, credentials: 'same-origin' });
       const data = (await res.json().catch(() => ({}))) as { error?: string; message?: string };
@@ -284,11 +302,24 @@ export function DiscordPostPanel({ d }: { d: TournamentDetail }) {
       </p>
       <div className="row" role="radiogroup" aria-label="What to post">
         {KINDS.map((k) => (
-          <button key={k.k} role="radio" aria-checked={o.kind === k.k} className={`btn sm ${o.kind === k.k ? 'primary' : ''}`} title={k.hint} onClick={() => setO(defaults(k.k))} disabled={k.k === 'playoffs' && !playoffs.length}>
+          <button key={k.k} role="radio" aria-checked={o.kind === k.k} className={`btn sm ${o.kind === k.k ? 'primary' : ''}`} title={k.hint} onClick={() => setO(defaults(k.k))} disabled={(k.k === 'playoffs' && !playoffs.length) || (k.k === 'match' && !lastPlayed)}>
             {k.label}
           </button>
         ))}
       </div>
+      {o.kind === 'match' && (
+        <div className="field">
+          <label htmlFor="dp-m">Battle</label>
+          <select id="dp-m" value={o.matchId} onChange={(e) => set({ matchId: e.target.value })}>
+            {allPlayed.map((m) => (
+              <option key={m.id} value={m.id}>
+                {byId.get(m.participant_a!)?.display_name} vs {byId.get(m.participant_b!)?.display_name} · {resultOf(m)?.winner === 'draw' ? 'draw' : `${byId.get((resultOf(m)?.winner === 'a' ? m.participant_a : m.participant_b)!)?.display_name ?? '—'} won`}
+              </option>
+            ))}
+          </select>
+          <div className="hint">Players' own results are posted like this automatically when they report them.</div>
+        </div>
+      )}
 
       {flat && (o.kind === 'fixtures' || o.kind === 'results') && (
         <div className="row">

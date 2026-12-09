@@ -3,6 +3,7 @@ import { api, ApiError, idemKey } from '../lib/api';
 import { fmtDateTime, fromLocalInput, toLocalInput, tzAbbr } from '../lib/format';
 import { useApp } from '../lib/app';
 import { Modal } from './ui';
+import { postResultCard } from './ResultCardPoster';
 
 export interface ReportTarget {
   id: string;
@@ -66,6 +67,7 @@ export function ReportResult({ m, onClose, onDone }: { m: ReportTarget; onClose:
         },
       });
       toast('Result saved — standings updated');
+      postResultCard({ matchId: m.id });
       onDone(r.warnings ?? []);
     } catch (e) {
       const ae = e as ApiError;

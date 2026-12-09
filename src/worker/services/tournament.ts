@@ -198,7 +198,9 @@ export function validateConfig(cfg: TournamentConfig, participantCount?: number)
       } catch (e) {
         errs.push(`${s.name}: ${(e as Error).message}`);
       }
-      if (i === 0 && participantCount !== undefined && participantCount < s.qualifiers) errs.push(`${s.name} needs ${s.qualifiers} participants.`);
+      // A knockout-only bracket fills empty places with byes; fixed six-player formats need all six.
+      const need = s.format === 'single_elimination' ? 2 : s.qualifiers;
+      if (i === 0 && participantCount !== undefined && participantCount < need) errs.push(`${s.name} needs ${need} participants.`);
     }
   });
   if (cfg.concurrency < 1 || cfg.concurrency > 32) errs.push('Concurrent matches must be 1–32.');
@@ -401,7 +403,25 @@ export async function generatePlayoffs(db: D1Database, user: SessionUser, tid: s
   let seeds = opts.manualSeeds;
   if (!seeds) {
     const st = await leagueStandings(db, tid);
-    if (!st) throw new HttpError(400, 'no_league', 'No league to seed from — provide manual seeds');
+    if (!st) {
+      // Knockout only: seed from the participant list (seed order, then name).
+      const parts = (await getParticipants(db, tid)).filter((p) => p.status === 'active');
+      if (parts.length < 2) throw new HttpError(400, 'too_few', 'Add at least two participants first');
+      // Size the bracket to the players who actually joined; byes fill it to the next power of two.
+      if (cfg.format === 'single_elimination' && cfg.qualifiers !== parts.length) {
+        cfg.qualifiers = parts.length;
+        await run(db, 'UPDATE stages SET config = ? WHERE id = ?', JSON.stringify(cfg), stage.id);
+        const tr = await first<{ config: string }>(db, 'SELECT config FROM tournaments WHERE id = ?', tid);
+        const tc = parseJson<TournamentConfig>(tr!.config, null as never);
+        tc.stages = tc.stages.map((x) => (x.key === cfg.key ? cfg : x));
+        await run(db, 'UPDATE tournaments SET config = ? WHERE id = ?', JSON.stringify(tc), tid);
+      }
+      if (parts.length < cfg.qualifiers) throw new HttpError(409, 'too_few', `${stage.name} needs ${cfg.qualifiers} players`);
+      seeds = parts.slice(0, cfg.qualifiers).map((p) => p.id);
+    }
+  }
+  if (!seeds) {
+    const st = (await leagueStandings(db, tid))!;
     const unplayed = st.rows.some((r) => r.remaining > 0);
     if (unplayed && !opts.force) throw new HttpError(409, 'league_incomplete', 'League matches are still outstanding. Generate anyway?', { canForce: true });
     const s = seedsFromStandings(st.rows, cfg.qualifiers);
