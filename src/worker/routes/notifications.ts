@@ -220,7 +220,8 @@ notifications.post('/admin/discord/card', async (c) => {
   const { isDiscordWebhook } = await import('../services/notify');
   if (!url || !isDiscordWebhook(url)) throw new HttpError(400, 'not_configured', 'Save a valid Discord webhook URL on the Discord tab first');
   const link = `${c.env.APP_URL}/t/${encodeURIComponent(t.slug)}${m.url && /^\/[\w\-/]*$/.test(m.url) ? m.url : ''}`;
-  await postCardToDiscord(url, buf, m.title, link, m.message);
+  const board = form?.get('board') ? await readCardImage(form.get('board')) : null;
+  await postCardToDiscord(url, buf, m.title, link, m.message, board ? [{ buf: board, title: `${t.name}: updated standings`, link: `${c.env.APP_URL}/t/${encodeURIComponent(t.slug)}/standings` }] : []);
   await audit(c.env.DB, u.communityId, u.id, 'discord.card', 'tournament', m.tournamentId, undefined, { channel: m.channel, title: m.title });
   return c.json({ ok: true });
 });
@@ -235,18 +236,20 @@ export async function readCardImage(file: unknown): Promise<Uint8Array<ArrayBuff
 }
 
 /** Post a picture card to a (validated) Discord webhook. Mass mentions are neutralised. */
-export async function postCardToDiscord(url: string, buf: Uint8Array<ArrayBuffer>, title: string, link: string, message = '') {
+export async function postCardToDiscord(url: string, buf: Uint8Array<ArrayBuffer>, title: string, link: string, message = '', extra: { buf: Uint8Array<ArrayBuffer>; title: string; link: string }[] = []) {
+  const cards = [{ buf, title, link }, ...extra].slice(0, 4);
   const fd = new FormData();
   fd.append(
     'payload_json',
     JSON.stringify({
       content: message.replace(/@(everyone|here)/gi, '@​$1') || undefined,
       allowed_mentions: { parse: [] },
-      embeds: [{ title: title.slice(0, 250), url: link, color: 0xc9a24a, image: { url: 'attachment://card.png' } }],
-      attachments: [{ id: 0, filename: 'card.png' }],
+      // One embed per picture; different links keep Discord from merging them into a gallery.
+      embeds: cards.map((x, i) => ({ title: x.title.slice(0, 250), url: x.link, color: 0xc9a24a, image: { url: `attachment://card${i}.png` } })),
+      attachments: cards.map((_, i) => ({ id: i, filename: `card${i}.png` })),
     }),
   );
-  fd.append('files[0]', new Blob([buf], { type: 'image/png' }), 'card.png');
+  cards.forEach((x, i) => fd.append(`files[${i}]`, new Blob([x.buf], { type: 'image/png' }), `card${i}.png`));
   const res = await fetch(url + '?wait=true', { method: 'POST', body: fd });
   if (res.status === 429) throw new HttpError(429, 'rate_limited', 'Discord is rate limiting this webhook — try again in a minute');
   if (!res.ok) throw new HttpError(502, 'discord_error', `Discord rejected the post (HTTP ${res.status})`);

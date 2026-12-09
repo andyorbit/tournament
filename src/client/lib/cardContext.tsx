@@ -134,8 +134,8 @@ export function cardContext(d: TournamentDetail, site: { theme: ThemeTokens } | 
   return { d, cfg, theme, leagueStage, bracketStage, league, playoffs, roundNos, flat, side, tileOf, when, tzLabel, formatLine, standingsRows, roster, base, boardGroups, byId };
 }
 
-/** A dramatic single-result card, followed by the updated board and table. */
-export function resultCardSpec(ctx: CardContext, matchId: string, opts: { board?: boolean; standings?: boolean } = {}): CardSpec | null {
+/** A dramatic single-result card: just the battle. */
+export function resultCardSpec(ctx: CardContext, matchId: string): CardSpec | null {
   const m = ctx.d.matches.find((x) => x.id === matchId);
   if (!m || !played(m) || !m.participant_a || !m.participant_b) return null;
   const r = resultOf(m)!;
@@ -161,7 +161,31 @@ export function resultCardSpec(ctx: CardContext, matchId: string, opts: { board?
       headline: r.winner === 'draw' ? 'Honours even' : winnerName ? `${winnerName} triumphs` : 'Battle abandoned',
       lines,
     },
-    groups: opts.board === false ? [] : isPlayoff ? [] : ctx.boardGroups(false),
-    standings: opts.standings === false || !ctx.d.standings?.rows.length ? null : { rows: ctx.standingsRows(), title: 'Updated standings' },
+    groups: [],
+    standings: null,
+  };
+}
+
+/** The campaign board after a result: every fixture (played and open) and the table. */
+export function boardCardSpec(ctx: CardContext, opts: { standings?: boolean } = {}): CardSpec {
+  const done = ctx.league.filter(played).length;
+  const inPlayoffs = ctx.playoffs.length > 0;
+  const groups: CardGroup[] = inPlayoffs
+    ? [...new Set(ctx.playoffs.map((m) => m.round))]
+        .sort((a, b) => a - b)
+        .map((r) => {
+          const ms = ctx.playoffs.filter((m) => m.round === r).sort((a, b) => a.sequence - b.sequence);
+          const l = (ms[0]?.round_label ?? '').toLowerCase();
+          const big = l.includes('quarter') ? 'QF' : l.includes('semi') ? 'SF' : l.includes('qualif') ? 'Q' : l.includes('final') ? 'F' : roman(r);
+          return { caption: big === 'F' ? 'Final' : 'Playoffs', big, tiles: ms.map((m) => ({ ...ctx.tileOf(m, false), label: m.round_label ?? undefined })) };
+        })
+    : ctx.boardGroups(false);
+  return {
+    ...ctx.base,
+    title: ctx.d.tournament.name,
+    subtitle: inPlayoffs ? 'Playoffs · the road to the Final' : `The campaign board · ${done} of ${ctx.league.length} battles fought`,
+    stamp: null,
+    groups,
+    standings: opts.standings === false || inPlayoffs || !ctx.d.standings?.rows.length ? null : { rows: ctx.standingsRows(), title: 'Standings' },
   };
 }

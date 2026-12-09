@@ -288,10 +288,12 @@ matches.post('/:id/result-card', async (c) => {
   const form = await c.req.formData().catch(() => null);
   const { readCardImage, postCardToDiscord } = await import('./notifications');
   const buf = await readCardImage(form?.get('image'));
+  const board = form?.get('board') ? await readCardImage(form.get('board')) : null;
   const parts = await getParticipants(c.env.DB, t.id);
   const nameOf = (id: string | null) => parts.find((p) => p.id === id)?.display_name ?? '?';
   const title = `${m.round_label ?? 'Result'}: ${nameOf(m.participant_a)} vs ${nameOf(m.participant_b)}`;
-  await postCardToDiscord(url, buf, title, `${c.env.APP_URL}/matches/${m.id}`);
+  const tUrl = `${c.env.APP_URL}/t/${encodeURIComponent(t.slug)}`;
+  await postCardToDiscord(url, buf, title, `${c.env.APP_URL}/matches/${m.id}`, '', board ? [{ buf: board, title: `${t.name}: updated standings`, link: `${tUrl}/standings` }] : []);
   await audit(c.env.DB, t.community_id, u.id, 'discord.result_card', 'match', m.id, undefined, { tournamentId: t.id });
   return c.json({ ok: true });
 });

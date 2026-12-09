@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { api } from '../lib/api';
 import { useApp } from '../lib/app';
 import { canvasToPng, drawCard } from '../lib/discordCard';
-import { cardContext, resultCardSpec, useSigils } from '../lib/cardContext';
+import { boardCardSpec, cardContext, resultCardSpec, useSigils } from '../lib/cardContext';
 import type { TournamentDetail } from '../lib/types';
 
 /**
@@ -42,13 +42,20 @@ export function ResultCardPoster() {
     const want = new Set(job.d.participants.filter((p) => p.faction_name && !p.faction_icon_media_id).map((p) => `${p.faction_preset ?? ''}|${p.faction_colour ?? '#c9a24a'}`));
     if ([...want].some((k) => !sigils[k])) return;
     started.current = job.matchId;
-    const spec = resultCardSpec(cardContext(job.d, site, sigils), job.matchId);
+    const ctx = cardContext(job.d, site, sigils);
+    const spec = resultCardSpec(ctx, job.matchId);
     if (!spec) return;
+    const board = boardCardSpec(ctx);
     (async () => {
       const canvas = document.createElement('canvas');
       await drawCard(canvas, spec);
       const fd = new FormData();
       fd.append('image', await canvasToPng(canvas), 'card.png');
+      if (board.groups.length || board.standings) {
+        const c2 = document.createElement('canvas');
+        await drawCard(c2, board);
+        fd.append('board', await canvasToPng(c2), 'board.png');
+      }
       await fetch(`/api/matches/${job.matchId}/result-card`, { method: 'POST', body: fd, credentials: 'same-origin' });
     })()
       .catch(() => {

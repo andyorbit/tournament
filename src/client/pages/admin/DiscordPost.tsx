@@ -4,7 +4,7 @@ import { useApp } from '../../lib/app';
 import { artUrl, mergeTheme } from '../../lib/theme';
 import { heroArt } from '../tournamentShared';
 import { SectionTitle, Sigil } from '../../components/ui';
-import { cardContext, resultCardSpec } from '../../lib/cardContext';
+import { boardCardSpec, cardContext, resultCardSpec } from '../../lib/cardContext';
 import { mediaUrl } from '../../lib/api';
 import { canvasToPng, drawCard, PLAYER_PALETTE, svgToDataUrl, type CardFaction, type CardGroup, type CardSide, type CardSpec, type CardTile } from '../../lib/discordCard';
 import type { Match, Participant, TournamentDetail } from '../../lib/types';
@@ -167,7 +167,7 @@ export function DiscordPostPanel({ d }: { d: TournamentDetail }) {
 
   const spec: CardSpec = useMemo(() => {
     if (o.kind === 'match') {
-      const r = resultCardSpec(cardContext(d, site, sigils), o.matchId, { standings: o.standings });
+      const r = resultCardSpec(cardContext(d, site, sigils), o.matchId);
       if (r) return { ...r, title: o.title || r.title, subtitle: o.subtitle || r.subtitle, footerLeft: o.footerLeft, footerRight: o.footerRight };
     }
     const theme = mergeTheme(site?.theme, d.game?.theme, d.tournament.theme);
@@ -238,6 +238,13 @@ export function DiscordPostPanel({ d }: { d: TournamentDetail }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [o, d, site, sigils]);
 
+  const canvas2 = useRef<HTMLCanvasElement>(null);
+  const boardSpec = useMemo(() => (o.kind === 'match' ? boardCardSpec(cardContext(d, site, sigils), { standings: o.standings }) : null), [o.kind, o.standings, d, site, sigils]);
+  useEffect(() => {
+    if (!boardSpec || !canvas2.current) return;
+    const t = setTimeout(() => void drawCard(canvas2.current!, { ...boardSpec, footerLeft: o.footerLeft, footerRight: o.footerRight }), 200);
+    return () => clearTimeout(t);
+  }, [boardSpec, o.footerLeft, o.footerRight]);
   useEffect(() => {
     if (!canvas.current) return;
     let cancelled = false;
@@ -251,7 +258,7 @@ export function DiscordPostPanel({ d }: { d: TournamentDetail }) {
     };
   }, [spec]);
 
-  const empty = spec.groups.length === 0 && !spec.standings;
+  const empty = spec.groups.length === 0 && !spec.standings && !spec.hero;
   const hooks = d.tournament.discord;
   const noHook = !hooks.announceWebhook && !hooks.resultsWebhook;
 
@@ -271,6 +278,7 @@ export function DiscordPostPanel({ d }: { d: TournamentDetail }) {
       const blob = await canvasToPng(canvas.current!);
       const fd = new FormData();
       fd.append('image', blob, 'card.png');
+      if (o.kind === 'match' && canvas2.current) fd.append('board', await canvasToPng(canvas2.current), 'board.png');
       const page = { match: `/fixtures`, fixtures: '/fixtures', results: '/fixtures', standings: '/standings', playoffs: '/playoffs' }[o.kind];
       fd.append('meta', JSON.stringify({ tournamentId: d.tournament.id, channel: o.channel, title: `${o.title || d.tournament.name} — ${KINDS.find((k) => k.k === o.kind)!.label}`, message: o.message, url: page }));
       const res = await fetch('/api/admin/discord/card', { method: 'POST', body: fd, credentials: 'same-origin' });
@@ -423,6 +431,14 @@ export function DiscordPostPanel({ d }: { d: TournamentDetail }) {
           </div>
         )}
       </div>
+      {o.kind === 'match' && (
+        <>
+          <div className="small muted">Second picture, posted with it: the updated board and standings.</div>
+          <div style={{ border: '1px solid var(--line, #333)', background: '#000', lineHeight: 0 }}>
+            <canvas ref={canvas2} style={{ width: '100%', height: 'auto' }} aria-label="Preview of the updated board" />
+          </div>
+        </>
+      )}
       <div className="row">
         <button className="btn primary" disabled={busy || empty || noHook || d.tournament.isSandbox} onClick={post}>
           {busy ? 'Posting…' : 'Post to Discord'}

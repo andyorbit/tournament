@@ -262,7 +262,7 @@ function portrait(ctx: Ctx, imgs: Images, side: CardSide, x: number, y: number, 
 
   // faction emblem badge in the bottom-left corner (skipped on small portraits)
   if (side.faction && s >= 50) {
-    const r = Math.max(11, s * 0.17);
+    const r = Math.max(13, s * 0.21);
     const cx = x + r * 0.55;
     const cy = y + s - r * 0.55;
     ctx.save();
@@ -276,7 +276,7 @@ function portrait(ctx: Ctx, imgs: Images, side: CardSide, x: number, y: number, 
     const em = side.faction.icon ? imgs.get(side.faction.icon) : null;
     if (em) {
       if (state === 'lost') ctx.filter = 'grayscale(1) brightness(0.7)';
-      ctx.drawImage(em, cx - r * 0.72, cy - r * 0.72, r * 1.44, r * 1.44);
+      ctx.drawImage(em, cx - r * 0.85, cy - r * 0.85, r * 1.7, r * 1.7);
       ctx.filter = 'none';
     } else diamond(ctx, cx, cy, r * 0.45, side.faction.colour);
     ctx.restore();
@@ -314,7 +314,7 @@ export async function ensureCardFonts() {
 }
 
 const AV = 84; // tile portrait size
-const HERO_H = 420;
+const HERO_H = 436;
 const HERO_AV = 230;
 
 function layout(spec: CardSpec) {
@@ -624,7 +624,7 @@ function drawHero(ctx: Ctx, imgs: Images, h: NonNullable<CardSpec['hero']>, y: n
   const nameBlock = (sd: CardSide, side: 'a' | 'b') => {
     const st = stateOf(side);
     const cx = centreOf(side);
-    const ny = ay + HERO_AV + 44;
+    const ny = ay + HERO_AV + 60;
     ctx.fillStyle = st === 'won' ? mix(gold, '#ffffff', 0.4) : st === 'lost' ? '#8a8f96' : st === 'draw' ? SILVER : C.text;
     fit(ctx, sd.name.toUpperCase(), (z) => `900 ${z}px ${HEAD}`, 34, 16, HERO_AV + 90, 1.5);
     spaced(ctx, sd.name.toUpperCase(), cx, ny, 1.5, 'center');
