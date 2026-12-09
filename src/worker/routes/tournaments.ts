@@ -4,7 +4,7 @@ import type { AppEnv } from '../env';
 import { HttpError, all, body, first, hasRole, newId, nowIso, parseJson, requireRole, requireUser, run } from '../lib/util';
 import { requireView } from '../lib/access';
 import { rateLimit } from '../lib/rate';
-import { createTeam, dissolveTeam, teamMembers } from '../services/teams';
+import { createTeam, dissolveTeam, drawTeams, latestDraw, setMemberFaction, teamMembers } from '../services/teams';
 import { audit, activity } from '../lib/audit';
 import { tournamentConfigSchema, themeSchema } from '../../shared/schemas';
 import type { BracketStageConfig, LeagueStageConfig, TournamentConfig } from '../../shared/engine/types';
@@ -433,6 +433,28 @@ tournaments.delete('/:id/teams/:pid', async (c) => {
   const u = requireUser(c);
   const t = await getTournament(c.env.DB, u.communityId, c.req.param('id'));
   await dissolveTeam(c.env.DB, u, t, c.req.param('pid'), hasRole(u, 'moderator'));
+  return c.json({ ok: true });
+});
+
+/** Live team draw: organisers start one; everyone can watch the latest. */
+tournaments.post('/:id/draw', async (c) => {
+  const u = requireRole(c, 'moderator');
+  await rateLimit(c, 'team-draw', 10, 600, u.id);
+  const t = await getTournament(c.env.DB, u.communityId, c.req.param('id'));
+  return c.json(await drawTeams(c.env.DB, u, t));
+});
+tournaments.get('/:id/draw', async (c) => {
+  const u = requireUser(c);
+  const t = await getTournament(c.env.DB, u.communityId, c.req.param('id'));
+  return c.json({ draw: await latestDraw(c.env.DB, t.id), serverTime: nowIso() });
+});
+
+/** A team member's own faction (choose / lock in). */
+tournaments.put('/:id/teams/:pid/faction', async (c) => {
+  const u = requireUser(c);
+  const t = await getTournament(c.env.DB, u.communityId, c.req.param('id'));
+  const b = await body(c, z.object({ playerId: z.string().max(40), factionId: z.string().max(40).nullable(), lock: z.boolean().optional() }));
+  await setMemberFaction(c.env.DB, u, t, c.req.param('pid'), b.playerId, b.factionId, b.lock, hasRole(u, 'moderator'));
   return c.json({ ok: true });
 });
 

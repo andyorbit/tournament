@@ -19,6 +19,7 @@ import Dashboard from './pages/Dashboard';
 import { Login, Setup, Invite, MagicLogin, VerifyEmail, Privacy } from './pages/Auth';
 import { TournamentHome, Standings, Fixtures, Playoffs, Rules, TournamentList } from './pages/Tournament';
 import Live from './pages/Live';
+import TeamDraw from './pages/TeamDraw';
 import MatchPage from './pages/Match';
 import { PlayersList, PlayerPage } from './pages/Players';
 import Profile from './pages/Profile';
@@ -69,6 +70,7 @@ function App() {
               <Route path="/t/:slug/fixtures" element={<Fixtures />} />
               <Route path="/t/:slug/playoffs" element={<Playoffs />} />
               <Route path="/t/:slug/live" element={<Live />} />
+              <Route path="/t/:slug/draw" element={<TeamDraw />} />
               <Route path="/t/:slug/rules" element={<Rules />} />
               <Route path="/standings" element={<Current page="standings" />} />
               <Route path="/fixtures" element={<Current page="fixtures" />} />

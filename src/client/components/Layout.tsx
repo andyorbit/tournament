@@ -196,6 +196,7 @@ function TournamentBar() {
           <NavLink to={`/t/${t.slug}/fixtures`}>Fixtures</NavLink>
           {hasPlayoffs && <NavLink to={`/t/${t.slug}/playoffs`}>Playoffs</NavLink>}
           {['active', 'paused', 'scheduled'].includes(t.status) && <NavLink to={`/t/${t.slug}/live`}>Live Centre</NavLink>}
+          {(t.config?.teamSize ?? 1) > 1 && <NavLink to={`/t/${t.slug}/draw`}>Team draw</NavLink>}
           <NavLink to={`/t/${t.slug}/rules`}>Rules</NavLink>
         </nav>
       </div>

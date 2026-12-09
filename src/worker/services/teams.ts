@@ -2,7 +2,7 @@ import type { SessionUser } from '../env';
 import type { TournamentConfig } from '../../shared/engine/types';
 import { HttpError, all, first, newId, parseJson, run } from '../lib/util';
 import { audit, activity } from '../lib/audit';
-import { addParticipant, lateEntryStatus, type TournamentRow } from './tournament';
+import { addParticipant, generateLeague, lateEntryStatus, type TournamentRow } from './tournament';
 
 /**
  * 2v2 teams. A team takes part through a "team player" (a players row with team_id set), so the
@@ -21,16 +21,19 @@ export interface TeamMember {
   faction_name: string | null;
   faction_colour: string | null;
   faction_preset: string | null;
+  faction_icon_media_id?: string | null;
+  chosen_faction_id?: string | null;
+  faction_locked_at?: string | null;
 }
 
 export async function teamMembers(db: D1Database, tid: string): Promise<TeamMember[]> {
   return all<TeamMember>(
     db,
     `SELECT pa.id participant_id, mp.id player_id, mp.display_name, mp.avatar_media_id, mp.user_id,
-            f.name faction_name, f.colour faction_colour, f.icon_preset faction_preset, f.icon_media_id faction_icon_media_id
+            f.name faction_name, f.colour faction_colour, f.icon_preset faction_preset, f.icon_media_id faction_icon_media_id, tm.faction_id chosen_faction_id, tm.faction_locked_at
        FROM participants pa JOIN players tp ON tp.id = pa.player_id AND tp.team_id IS NOT NULL
        JOIN team_members tm ON tm.team_id = tp.team_id JOIN players mp ON mp.id = tm.player_id
-       LEFT JOIN factions f ON f.id = mp.preferred_faction_id
+       LEFT JOIN factions f ON f.id = COALESCE(tm.faction_id, mp.preferred_faction_id)
       WHERE pa.tournament_id = ? AND pa.status != 'removed' ORDER BY mp.display_name`,
     tid,
   );
@@ -118,4 +121,102 @@ export async function dissolveTeam(db: D1Database, actor: SessionUser, t: Tourna
     db.prepare('DELETE FROM teams WHERE id = ?').bind(pa.team_id),
   ]);
   await audit(db, t.community_id, actor.id, 'team.dissolve', 'tournament', t.id, { teamId: pa.team_id }, undefined);
+}
+
+
+export interface DrawCard {
+  id: string;
+  name: string;
+  avatar: string | null;
+  colour: string | null;
+}
+export interface DrawData {
+  players: DrawCard[];
+  teams: { name: string; a: string; b: string }[];
+  leftover: string[];
+}
+
+/**
+ * The live team draw: dissolves every team (none may have played), shuffles all entrants
+ * and pairs them at random, then rebuilds the league fixtures. The result is stored so the
+ * draw page can animate it for everyone watching; it reveals a few seconds from now.
+ */
+export async function drawTeams(db: D1Database, actor: SessionUser, t: TournamentRow) {
+  const cfg = parseJson<TournamentConfig>(t.config, null as never);
+  if (!isTeamEvent(cfg)) throw new HttpError(400, 'not_team_event', 'This tournament is not a team event');
+  const played = await first(db, "SELECT 1 FROM matches WHERE tournament_id = ? AND status IN ('completed','in_progress','needs_resolution') LIMIT 1", t.id);
+  if (played) throw new HttpError(409, 'played', 'Matches have been played, so the teams can no longer be re-drawn. Split and re-pair individual teams instead.');
+  const parts = await all<{ id: string; player_id: string; team_id: string | null }>(
+    db,
+    "SELECT pa.id, pa.player_id, p.team_id FROM participants pa JOIN players p ON p.id = pa.player_id WHERE pa.tournament_id = ? AND pa.status = 'active'",
+    t.id,
+  );
+  const members = await teamMembers(db, t.id);
+  const playerIds = [...new Set([...parts.filter((p) => !p.team_id).map((p) => p.player_id), ...members.map((m) => m.player_id)])];
+  if (playerIds.length < 2) throw new HttpError(400, 'too_few', 'At least two players are needed for a draw');
+  for (const p of parts.filter((x) => x.team_id)) await dissolveTeam(db, actor, t, p.id, true);
+  // Fair shuffle (Fisher–Yates with crypto randomness).
+  const ids = [...playerIds];
+  const rnd = new Uint32Array(ids.length);
+  crypto.getRandomValues(rnd);
+  for (let i = ids.length - 1; i > 0; i--) {
+    const j = rnd[i] % (i + 1);
+    [ids[i], ids[j]] = [ids[j], ids[i]];
+  }
+  const info = await all<{ id: string; display_name: string; avatar_media_id: string | null; colour: string | null }>(
+    db,
+    `SELECT p.id, p.display_name, p.avatar_media_id, f.colour FROM players p LEFT JOIN factions f ON f.id = p.preferred_faction_id WHERE p.id IN (${ids.map(() => '?').join(',')})`,
+    ...ids,
+  );
+  const fresh = (await first<TournamentRow>(db, 'SELECT * FROM tournaments WHERE id = ?', t.id))!;
+  const teams: DrawData['teams'] = [];
+  for (let i = 0; i + 1 < ids.length; i += 2) {
+    const r = await createTeam(db, actor, fresh, ids[i], ids[i + 1], { staff: true, overrideCutoff: true });
+    teams.push({ name: r.name, a: ids[i], b: ids[i + 1] });
+  }
+  const leftover = ids.length % 2 ? [ids[ids.length - 1]] : [];
+  // Rebuild fixtures for the new teams if the league had them (or the event is running).
+  const hadLeague = await first(db, "SELECT 1 FROM stages WHERE tournament_id = ? AND type = 'round_robin' AND status != 'pending'", t.id);
+  if ((hadLeague || t.status === 'active') && !leftover.length && teams.length >= 2) await generateLeague(db, actor, t.id).catch(() => undefined);
+  const data: DrawData = {
+    players: ids.map((id) => {
+      const p = info.find((x) => x.id === id);
+      return { id, name: p?.display_name ?? '?', avatar: p?.avatar_media_id ?? null, colour: p?.colour ?? null };
+    }),
+    teams,
+    leftover,
+  };
+  const id = newId('drw_');
+  const revealAt = new Date(Date.now() + 6000).toISOString();
+  await run(db, 'INSERT INTO team_draws (id, tournament_id, created_by, reveal_at, data) VALUES (?,?,?,?,?)', id, t.id, actor.id, revealAt, JSON.stringify(data));
+  await audit(db, t.community_id, actor.id, 'team.draw', 'tournament', t.id, undefined, { drawId: id, teams: teams.length });
+  await activity(db, { communityId: t.community_id, tournamentId: t.id, kind: 'team_draw', actorId: actor.id, entityType: 'tournament', entityId: t.id, data: { teams: teams.length } });
+  return { id, revealAt, data };
+}
+
+export async function latestDraw(db: D1Database, tid: string) {
+  const r = await first<{ id: string; created_at: string; reveal_at: string; data: string }>(db, 'SELECT id, created_at, reveal_at, data FROM team_draws WHERE tournament_id = ? ORDER BY created_at DESC LIMIT 1', tid);
+  return r ? { id: r.id, createdAt: r.created_at, revealAt: r.reveal_at, data: parseJson<DrawData>(r.data, { players: [], teams: [], leftover: [] }) } : null;
+}
+
+/** A team member picks (and optionally locks in) their own faction. Staff can set or unlock anyone's. */
+export async function setMemberFaction(db: D1Database, actor: SessionUser, t: TournamentRow, participantId: string, playerId: string, factionId: string | null, lock: boolean | undefined, staff: boolean) {
+  const row = await first<{ team_id: string; faction_locked_at: string | null }>(
+    db,
+    'SELECT tm.team_id, tm.faction_locked_at FROM participants pa JOIN players tp ON tp.id = pa.player_id JOIN team_members tm ON tm.team_id = tp.team_id WHERE pa.id = ? AND pa.tournament_id = ? AND tm.player_id = ?',
+    participantId,
+    t.id,
+    playerId,
+  );
+  if (!row) throw new HttpError(404, 'not_found', 'That player is not in this team');
+  if (!staff && actor.playerId !== playerId) throw new HttpError(403, 'forbidden', 'You can only choose your own faction');
+  if (row.faction_locked_at && !staff) throw new HttpError(409, 'locked', 'Your faction is locked in. Ask an organiser if you need to change it.');
+  if (factionId) {
+    const f = await first(db, "SELECT 1 FROM factions WHERE id = ? AND game_id = ? AND status = 'active'", factionId, t.game_id);
+    if (!f) throw new HttpError(400, 'validation', 'Unknown faction');
+  }
+  if (lock && !factionId) throw new HttpError(400, 'validation', 'Choose a faction before locking it in');
+  const lockedAt = lock ? new Date().toISOString() : lock === false ? null : row.faction_locked_at;
+  await run(db, 'UPDATE team_members SET faction_id = ?, faction_locked_at = ? WHERE team_id = ? AND player_id = ?', factionId, lockedAt, row.team_id, playerId);
+  await audit(db, t.community_id, actor.id, 'team.faction', 'tournament', t.id, undefined, { playerId, factionId, locked: !!lockedAt });
 }

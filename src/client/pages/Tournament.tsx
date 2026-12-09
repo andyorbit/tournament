@@ -123,6 +123,7 @@ export function TournamentHome() {
         {d.tournament.isSandbox && <div className="sim-banner">Simulation sandbox — results here never affect real standings and no notifications are sent.</div>}
         {d.tournament.status === 'registration_open' ? <JoinPanel d={d} onJoined={reload} /> : <TournamentProgress d={d} />}
         {d.tournament.status !== 'registration_open' && d.lateEntry?.open && d.lateEntry.selfJoin && !d.participants.some((p) => p.isMe && p.status === 'active') && <JoinPanel d={d} onJoined={reload} late />}
+        {d.tournament.config.teamSize > 1 && <MyTeamPanel d={d} onChanged={reload} />}
         {champ && <ChampionBanner p={champ} d={d} />}
         {featured && <FeaturedMatch m={featured} byId={byId} d={d} />}
         <div className="grid grid-main">
@@ -840,6 +841,75 @@ function SoloJoinPanel({ d, onJoined, late }: { d: TournamentDetail; onJoined: (
           </button>
         </div>
       ) : null}
+    </section>
+  );
+}
+
+/** 2v2: your team, and each partner's own faction (choose, then lock in). */
+function MyTeamPanel({ d, onChanged }: { d: TournamentDetail; onChanged: () => void }) {
+  const { me, toast } = useApp();
+  const game = useApi<{ game: { factions: { id: string; name: string; status: string; colour: string | null; icon_preset: string | null; icon_media_id: string | null }[]; terminology: Record<string, string> } }>(d.game ? `/api/games/${d.game.id}` : null);
+  const [busy, setBusy] = useState(false);
+  const team = d.participants.find((p) => p.isMe && p.status === 'active' && p.members?.length);
+  if (!team) return null;
+  const myId = me?.user?.playerId;
+  const factions = game.data?.game.factions.filter((f) => f.status === 'active') ?? [];
+  const term = game.data?.game.terminology.faction ?? 'Faction';
+  const save = async (factionId: string | null, lock?: boolean) => {
+    setBusy(true);
+    try {
+      await api(`/api/tournaments/${d.tournament.id}/teams/${team.id}/faction`, { method: 'PUT', body: { playerId: myId, factionId, lock } });
+      toast(lock ? `${term} locked in` : `${term} saved`);
+      onChanged();
+    } catch (e) {
+      toast((e as Error).message, 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <section className="plate accent">
+      <SectionTitle as="h3" right={<Link className="btn sm" to={`/t/${d.tournament.slug}/draw`}>Team draw</Link>}>
+        Your team: {team.display_name}
+      </SectionTitle>
+      <div className="grid grid-2">
+        {team.members!.map((m) => {
+          const mine = m.player_id === myId;
+          const f = factions.find((x) => x.id === m.chosen_faction_id);
+          return (
+            <div key={m.player_id} className="plate tight row" style={{ gap: 14, alignItems: 'center' }}>
+              <Avatar mediaId={m.avatar_media_id} name={m.display_name} size={64} ring={f?.colour ?? undefined} />
+              <div className="grow stack-sm">
+                <strong>{m.display_name}{mine ? ' (you)' : ''}</strong>
+                {mine && !m.faction_locked_at ? (
+                  <div className="row" style={{ gap: 8 }}>
+                    <select value={m.chosen_faction_id ?? ''} disabled={busy} onChange={(e) => save(e.target.value || null)} aria-label={`Your ${term.toLowerCase()}`} style={{ width: 'auto' }}>
+                      <option value="">Choose your {term.toLowerCase()}…</option>
+                      {factions.map((x) => (
+                        <option key={x.id} value={x.id}>{x.name}</option>
+                      ))}
+                    </select>
+                    <button className="btn sm primary" disabled={busy || !m.chosen_faction_id} onClick={() => { if (window.confirm(`Lock in ${f?.name}? Only an organiser can change it after this.`)) void save(m.chosen_faction_id ?? null, true); }}>
+                      🔒 Lock in
+                    </button>
+                  </div>
+                ) : (
+                  <span className="row" style={{ gap: 8 }}>
+                    {f ? (
+                      <>
+                        <Sigil preset={f.icon_preset} colour={f.colour} mediaId={f.icon_media_id} size={22} /> {f.name}
+                      </>
+                    ) : (
+                      <span className="muted">No {term.toLowerCase()} chosen yet</span>
+                    )}
+                    {m.faction_locked_at ? <span className="badge gold">🔒 Locked in</span> : f ? <span className="badge">Not locked</span> : null}
+                  </span>
+                )}
+              </div>
+            </div>
+          );
+        })}
+      </div>
     </section>
   );
 }

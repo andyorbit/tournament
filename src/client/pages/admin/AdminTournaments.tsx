@@ -753,7 +753,7 @@ function Participants({ d, reload }: TabProps) {
   };
   return (
     <section className="plate stack">
-      <SectionTitle as="h3">{teamEvent ? `Teams (${active.length})` : `Participants (${active.length})`}</SectionTitle>
+      <SectionTitle as="h3" right={teamEvent ? <Link className="btn sm primary" to={`/t/${d.tournament.slug}/draw`}>🎴 Live team draw</Link> : undefined}>{teamEvent ? `Teams (${active.length})` : `Participants (${active.length})`}</SectionTitle>
       <table className="data">
         <thead>
           <tr>
@@ -780,6 +780,35 @@ function Participants({ d, reload }: TabProps) {
                 </span>
               </td>
               <td>
+                {p.members?.length ? (
+                  <div className="stack-sm">
+                    {p.members.map((m) => (
+                      <div key={m.player_id} className="row" style={{ gap: 6, flexWrap: 'nowrap' }}>
+                        <span className="small" style={{ minWidth: 90 }}>{m.display_name}</span>
+                        <select
+                          value={m.chosen_faction_id ?? ''}
+                          aria-label={`Faction for ${m.display_name}`}
+                          style={{ width: 'auto' }}
+                          onChange={async (e) => { await act(() => put(`/api/tournaments/${d.tournament.id}/teams/${p.id}/faction`, { playerId: m.player_id, factionId: e.target.value || null }), 'Faction updated'); reload(); }}
+                        >
+                          <option value="">Not chosen</option>
+                          {game.data?.game.factions.filter((f) => f.status === 'active').map((f) => (
+                            <option key={f.id} value={f.id}>{f.name}</option>
+                          ))}
+                        </select>
+                        <button
+                          className={`btn sm ${m.faction_locked_at ? '' : 'ghost'}`}
+                          title={m.faction_locked_at ? 'Locked in — click to unlock' : 'Lock this faction in'}
+                          disabled={!m.chosen_faction_id}
+                          onClick={async () => { await act(() => put(`/api/tournaments/${d.tournament.id}/teams/${p.id}/faction`, { playerId: m.player_id, factionId: m.chosen_faction_id ?? null, lock: !m.faction_locked_at }), m.faction_locked_at ? 'Unlocked' : 'Locked in'); reload(); }}
+                        >
+                          {m.faction_locked_at ? '🔒' : '🔓'}
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                <>
                 <select value={p.faction_id ?? ''} aria-label={`Faction for ${p.display_name}`} onChange={async (e) => { await act(() => put(`/api/tournaments/${d.tournament.id}/participants/${p.id}`, { factionId: e.target.value || null }), 'Faction updated'); reload(); }} style={{ width: 'auto' }}>
                   <option value="">—</option>
                   {game.data?.game.factions.map((f) => (
@@ -789,6 +818,8 @@ function Participants({ d, reload }: TabProps) {
                   ))}
                 </select>{' '}
                 <Sigil preset={p.faction_preset} colour={p.faction_colour} size={16} />
+                </>
+                )}
               </td>
               <td>
                 <span className="badge">{p.status}</span>
@@ -829,7 +860,8 @@ function Participants({ d, reload }: TabProps) {
           {soloEntrants.map((p) => p.display_name).join(', ')}. Pair them below (their unplayed solo fixtures are removed when they join a team), or
           <button className="btn sm" style={{ marginLeft: 8 }} disabled={shuffling || soloEntrants.length < 2} onClick={randomTeams}>
             {shuffling ? 'Pairing…' : 'Pair them randomly'}
-          </button>
+          </button>{' '}
+          or run the <Link to={`/t/${d.tournament.slug}/draw`}>live team draw</Link>.
           <div className="small muted" style={{ marginTop: 6 }}>You can split any team that hasn't played and pair the players differently. Then use Control → Generate fixtures, which shows the match-ups before creating them.</div>
         </div>
       )}

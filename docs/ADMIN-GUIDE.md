@@ -54,3 +54,7 @@ Admin → tournament → **Discord** tab → **Post a picture to Discord**. Choo
 
 Moderators see *Administration → Tournaments*, with the **Participants** and **Discord** (picture posts) tabs. They can add existing players, create new players, pair teams, and change any player's portrait from that player's page.
 
+
+### Live team draw (2v2)
+
+*Tournament → Team draw* (or *Participants → Live team draw*). Share the page link first; press **Start the draw** and everyone with the page open watches the cards shuffle and the pairs being dealt into teams, in sync. **Re-draw teams** breaks up every team and draws again (only while no match has been played) and rebuilds the fixtures. Each partner picks their own faction on the tournament page and can **lock it in**; organisers can change or unlock factions on the Participants tab.

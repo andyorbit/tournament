@@ -51,6 +51,9 @@ export interface TeamMember {
   faction_colour: string | null;
   faction_preset: string | null;
   faction_icon_media_id?: string | null;
+  /** The faction this member chose for this tournament (null = not chosen yet). */
+  chosen_faction_id?: string | null;
+  faction_locked_at?: string | null;
 }
 
 export interface Match {
