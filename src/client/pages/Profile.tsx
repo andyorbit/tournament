@@ -6,21 +6,25 @@ import { Avatar, Confirm, ErrorState, Icon, Loading, SectionTitle } from '../com
 import { ImageCropper, uploadBlob } from '../components/media';
 
 interface Profile {
-  player: { id: string; display_name: string; nickname: string | null; bio: string | null; avatar_media_id: string | null; banner_media_id: string | null; army_name: string | null; social_links: Record<string, string>; visibility: string; preferred_faction_id?: string | null };
+  player: { id: string; display_name: string; nickname: string | null; bio: string | null; avatar_media_id: string | null; banner_media_id: string | null; army_name: string | null; social_links: Record<string, string>; visibility: string; preferred_faction_id?: string | null; favourite_games: string[] | null };
 }
 
 export default function ProfilePage() {
   const { me, reloadMe, toast } = useApp();
   const [params] = useSearchParams();
   const q = useApi<Profile>(me?.user?.playerId ? `/api/players/${me.user.playerId}` : null);
-  const games = useApi<{ games: { id: string }[] }>('/api/games');
+  const games = useApi<{ games: { id: string; name: string; status: string }[] }>('/api/games');
   const gameDetail = useApi<{ game: { factions: { id: string; name: string; status: string }[] } }>(games.data?.games[0] ? `/api/games/${games.data.games[0].id}` : null);
   const [f, setF] = useState({ displayName: '', nickname: '', bio: '', armyName: '', visibility: 'community', preferredFactionId: '', links: '' });
+  // null = never asked, which counts as open to any game.
+  const [myGames, setMyGames] = useState<string[] | null>(null);
+  const activeGames = games.data?.games.filter((g) => g.status === 'active') ?? [];
   const [crop, setCrop] = useState<null | 'avatar' | 'banner'>(null);
   const [del1, setDel] = useState(false);
   useEffect(() => {
     if (!q.data) return;
     const p = q.data.player;
+    setMyGames(p.favourite_games);
     setF({ displayName: p.display_name, nickname: p.nickname ?? '', bio: p.bio ?? '', armyName: p.army_name ?? '', visibility: p.visibility, preferredFactionId: p.preferred_faction_id ?? '', links: Object.entries(p.social_links ?? {}).map(([k, v]) => `${k} ${v}`).join('\n') });
   }, [q.data]);
   if (!me?.user) return <Navigate to="/login?next=/profile" replace />;
@@ -36,7 +40,7 @@ export default function ProfilePage() {
         .map(([k, v]) => [k.slice(0, 20), v]),
     );
     try {
-      await put('/api/players/me', { displayName: f.displayName, nickname: f.nickname || null, bio: f.bio || null, armyName: f.armyName || null, visibility: f.visibility, preferredFactionId: f.preferredFactionId || null, socialLinks: links });
+      await put('/api/players/me', { displayName: f.displayName, nickname: f.nickname || null, bio: f.bio || null, armyName: f.armyName || null, visibility: f.visibility, preferredFactionId: f.preferredFactionId || null, socialLinks: links, ...(myGames ? { games: myGames } : {}) });
       toast('Profile saved');
       await reloadMe();
       q.reload();
@@ -47,6 +51,8 @@ export default function ProfilePage() {
   return (
     <div className="shell page stack" style={{ maxWidth: 1100 }}>
       {params.get('welcome') && <div className="notice">Welcome! Add a portrait and choose your preferred faction so the others know who they're facing.</div>}
+      {params.get('problem') && <div className="notice bad" role="alert">{params.get('problem')}</div>}
+      {params.get('joined') && <div className="notice" role="status">You're entered in {params.get('joined')}.</div>}
       {params.get('linked') && <div className="notice">Discord account linked.</div>}
       <div className="row between">
         <h1 style={{ margin: 0 }}>Your profile</h1>
@@ -105,6 +111,28 @@ export default function ProfilePage() {
                   </select>
                 </div>
               </div>
+              {activeGames.length > 0 && (
+                <div className="field" role="group" aria-labelledby="gm">
+                  <label id="gm">Games I compete in</label>
+                  {activeGames.map((g) => {
+                    const on = myGames === null || myGames.includes(g.id);
+                    return (
+                      <label key={g.id} className="check" style={{ marginTop: 6 }}>
+                        <input
+                          type="checkbox"
+                          checked={on}
+                          onChange={(e) => {
+                            const cur = myGames ?? activeGames.map((x) => x.id);
+                            setMyGames(e.target.checked ? [...cur, g.id] : cur.filter((x) => x !== g.id));
+                          }}
+                        />
+                        {g.name}
+                      </label>
+                    );
+                  })}
+                  <div className="hint">Organisers use this to decide who to invite.</div>
+                </div>
+              )}
               <div className="field">
                 <label htmlFor="bio">Biography</label>
                 <textarea id="bio" maxLength={2000} value={f.bio} onChange={(e) => setF({ ...f, bio: e.target.value })} />
@@ -120,7 +148,6 @@ export default function ProfilePage() {
                   <option value="public">Public (if the site allows public viewing)</option>
                   <option value="private">Private (only you and admins)</option>
                 </select>
-                <div className="hint">Your email address is never shown to other players.</div>
               </div>
               <button className="btn primary">Save profile</button>
             </form>
@@ -182,7 +209,6 @@ export default function ProfilePage() {
 
 function Account() {
   const { me, reloadMe, toast } = useApp();
-  const [email, setEmail] = useState(me?.user?.email ?? '');
   const [pw, setPw] = useState({ current: '', next: '' });
   const [tz, setTz] = useState(me?.user?.timezone ?? 'Europe/London');
   const zones = (Intl as unknown as { supportedValuesOf?: (k: string) => string[] }).supportedValuesOf?.('timeZone') ?? ['Europe/London', 'UTC'];
@@ -191,41 +217,6 @@ function Account() {
   return (
     <section className="plate">
       <SectionTitle as="h3">Account & sign-in</SectionTitle>
-      <form
-        className="field"
-        onSubmit={async (e) => {
-          e.preventDefault();
-          try {
-            await put('/api/auth/email', { email });
-            toast('Email saved — please verify it');
-            await reloadMe();
-          } catch (er) {
-            toast((er as Error).message, 'error');
-          }
-        }}
-      >
-        <label htmlFor="em">Email (private)</label>
-        <div className="row nowrap">
-          <input id="em" type="email" value={email} onChange={(e) => setEmail(e.target.value)} />
-          <button className="btn sm">Save</button>
-        </div>
-        <div className="hint">
-          {u.emailVerified ? (
-            <span className="badge ok">Verified</span>
-          ) : (
-            <>
-              <span className="badge warn">Not verified</span> Email notifications need a verified address.{' '}
-              {me?.providers.email ? (
-                <button type="button" className="btn sm ghost" onClick={async () => { try { await api('/api/auth/verify-email/request', { body: {} }); toast('Verification email sent'); } catch (er) { toast((er as Error).message, 'error'); } }}>
-                  Send verification
-                </button>
-              ) : (
-                'Email sending is not configured on this site yet.'
-              )}
-            </>
-          )}
-        </div>
-      </form>
       <div className="field">
         <label htmlFor="tz">Time zone</label>
         <select
@@ -248,9 +239,9 @@ function Account() {
         {discord ? (
           <div className="row">
             <span className="badge ok">Linked · {discord.provider_username}</span>
-            <button className="btn sm ghost" onClick={async () => { try { await del('/api/auth/discord'); await reloadMe(); } catch (er) { toast((er as Error).message, 'error'); } }}>
+            {u.hasPassword && <button className="btn sm ghost" onClick={async () => { try { await del('/api/auth/discord'); await reloadMe(); } catch (er) { toast((er as Error).message, 'error'); } }}>
               Unlink
-            </button>
+            </button>}
           </div>
         ) : me?.providers.discord ? (
           <a className="btn sm" href="/api/auth/discord/start?mode=link">
@@ -260,6 +251,7 @@ function Account() {
           <div className="hint">Discord login isn't configured on this site yet.</div>
         )}
       </div>
+      {u.hasPassword && (
       <form
         onSubmit={async (e) => {
           e.preventDefault();
@@ -272,13 +264,14 @@ function Account() {
           }
         }}
       >
-        <label>{u.hasPassword ? 'Change password' : 'Set a password'}</label>
-        {u.hasPassword && <input type="password" autoComplete="current-password" placeholder="Current password" aria-label="Current password" value={pw.current} onChange={(e) => setPw({ ...pw, current: e.target.value })} style={{ marginBottom: 6 }} />}
+        <label>Change password</label>
+        <input type="password" autoComplete="current-password" placeholder="Current password" aria-label="Current password" value={pw.current} onChange={(e) => setPw({ ...pw, current: e.target.value })} style={{ marginBottom: 6 }} />
         <input type="password" autoComplete="new-password" placeholder="New password (10+ characters)" aria-label="New password" minLength={10} value={pw.next} onChange={(e) => setPw({ ...pw, next: e.target.value })} />
         <button className="btn sm" style={{ marginTop: 6 }} disabled={pw.next.length < 10}>
           Save password
         </button>
       </form>
+      )}
       <div className="row" style={{ marginTop: '1rem' }}>
         <button className="btn sm ghost" onClick={async () => { await api('/api/auth/logout', { body: {} }); location.href = '/login'; }}>
           Sign out

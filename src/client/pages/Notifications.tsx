@@ -7,7 +7,7 @@ import { Empty, ErrorState, Loading, SectionTitle, When } from '../components/ui
 interface Prefs {
   preferences: { channels: Record<string, boolean>; categories: Record<string, boolean>; quietStart: string | null; quietEnd: string | null; mutedUntil: string | null; communityActivity: boolean; digest: string };
   adminDefaults: { name: string; trigger: string; offset_minutes: number; channels: string[]; enabled: number }[];
-  availability: { email: boolean; emailVerified: boolean; discordLinked: boolean; push: boolean };
+  availability: { discordLinked: boolean; push: boolean };
   triggers: string[];
 }
 
@@ -88,7 +88,6 @@ export default function Notifications() {
                 {(
                   [
                     ['inbox', 'Website inbox', true, ''],
-                    ['email', 'Email', prefs.data.availability.email && prefs.data.availability.emailVerified, !prefs.data.availability.email ? 'Email sending is not configured on this site.' : !prefs.data.availability.emailVerified ? 'Verify your email in your profile first.' : ''],
                     ['discord', 'Discord mentions', prefs.data.availability.discordLinked, prefs.data.availability.discordLinked ? '' : 'Link Discord in your profile to be mentioned.'],
                     ['push', 'Browser / phone push', prefs.data.availability.push, 'Web Push is not available on this site yet.'],
                   ] as const
@@ -126,7 +125,7 @@ export default function Notifications() {
                   <input type="checkbox" checked={p.communityActivity} onChange={(e) => save({ communityActivity: e.target.checked })} />
                   Also tell me about tournament-wide events I'm not playing in
                 </label>
-                <p className="tiny muted">The inbox always records everything relevant to you; these switches control email, Discord and push.</p>
+                <p className="tiny muted">The inbox always records everything relevant to you; these switches control Discord and push.</p>
               </section>
               <section className="plate">
                 <SectionTitle as="h3">Quiet hours & muting</SectionTitle>

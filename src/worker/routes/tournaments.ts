@@ -33,6 +33,7 @@ import {
   type TournamentRow,
 } from '../services/tournament';
 import { emitEvent, isDiscordWebhook } from '../services/notify';
+import { declineInvite, inviteCandidates, inviteChannel, invitePlayers, optIn } from '../services/tournamentInvites';
 
 export const tournaments = new Hono<AppEnv>();
 
@@ -85,6 +86,15 @@ tournaments.get('/', async (c) => {
 });
 
 /** Everything a tournament page needs in one request. */
+/** Who can be invited to a tournament (or to one about to be created), and where the Discord post goes. */
+tournaments.get('/invite-options', async (c) => {
+  const u = requireRole(c, 'moderator');
+  const tid = c.req.query('tournament') || null;
+  const t = tid ? await getTournament(c.env.DB, u.communityId, tid) : null;
+  const channel = await inviteChannel(c.env.DB, u.communityId, t?.id ?? null);
+  return c.json({ players: await inviteCandidates(c.env.DB, u.communityId, t?.game_id ?? c.req.query('game') ?? '', t?.id ?? null), channel: channel ? { borrowedFrom: channel.borrowedFrom } : null });
+});
+
 tournaments.get('/:id', async (c) => {
   const t = await getTournament(c.env.DB, c.get('communityId'), c.req.param('id'));
   await requireView(c, { tournamentVisibility: t.visibility });
@@ -134,6 +144,7 @@ tournaments.get('/:id', async (c) => {
     statuses,
     adjustments,
     lateEntry: await lateEntryStatus(c.env.DB, t),
+    myInvite: u?.playerId ? ((await first<{ status: 'invited' | 'declined' }>(c.env.DB, 'SELECT status FROM tournament_invites WHERE tournament_id = ? AND player_id = ?', t.id, u.playerId))?.status ?? null) : null,
     serverTime: nowIso(),
   });
 });
@@ -157,23 +168,26 @@ tournaments.post('/', async (c) => {
   const teamEvent = (b.config.teamSize ?? 1) > 1;
   if (teamEvent && b.participants.length) throw new HttpError(400, 'team_event', 'In a 2v2 tournament players enter as teams. Pair them up, or open registration so they can pick partners.');
   const teams = teamEvent ? b.teams ?? [] : [];
+  // Check everything first, so a refusal never leaves a half-made tournament behind.
+  const used = new Set<string>();
+  for (const x of teams) {
+    if (x.a === x.b || used.has(x.a) || used.has(x.b)) throw new HttpError(400, 'validation', 'A player can only be in one team');
+    used.add(x.a).add(x.b);
+  }
+  if (b.status === 'active' && teamEvent) {
+    if (teams.length < 2) throw new HttpError(400, 'too_few', 'Pair at least two teams before launching, or open registration instead.');
+    validateConfig(b.config as TournamentConfig, teams.length);
+  }
   // Teams are added after the tournament exists, so it is created as a draft first when launching.
   const id = await createTournament(c.env.DB, u, { gameId: b.gameId, name: b.name, description: b.description ?? undefined, config: b.config as TournamentConfig, playerIds: b.participants.map((p) => ({ playerId: p.playerId, factionId: p.factionId ?? null })), startsAt: b.startsAt ?? null, status: teamEvent && b.status === 'active' ? 'draft' : b.status });
   if (teams.length) {
-    const used = new Set<string>();
     for (const x of teams) {
-      if (used.has(x.a) || used.has(x.b)) throw new HttpError(400, 'validation', 'A player can only be in one team');
-      used.add(x.a).add(x.b);
       const tr = await first<TournamentRow>(c.env.DB, 'SELECT * FROM tournaments WHERE id = ?', id);
       await createTeam(c.env.DB, u, tr!, x.a, x.b, { name: x.name ?? null, staff: true });
     }
-    if (b.status === 'active') {
-      validateConfig(b.config as TournamentConfig, teams.length);
-      await run(c.env.DB, "UPDATE tournaments SET status = 'active' WHERE id = ?", id);
-    }
+    if (b.status === 'active') await run(c.env.DB, "UPDATE tournaments SET status = 'active' WHERE id = ?", id);
   }
   const entrants = teamEvent ? teams.length : b.participants.length;
-  if (b.status === 'active' && teamEvent && entrants < 2) throw new HttpError(400, 'too_few', 'Pair at least two teams before launching, or open registration instead.');
   if (b.generate && entrants >= 2) {
     // Knockout-only tournaments have no league: their bracket is drawn straight away from the seeds.
     if (b.config.stages[0].type === 'round_robin') await generateLeague(c.env.DB, u, id);
@@ -412,6 +426,7 @@ tournaments.post('/:id/participants', async (c) => {
   const p = await first(c.env.DB, 'SELECT 1 FROM players WHERE id = ? AND community_id = ?', b.playerId, u.communityId);
   if (!p) throw new HttpError(400, 'validation', 'Unknown player');
   const r = await addParticipant(c.env.DB, u.id, t, b.playerId, b.factionId ?? null, { overrideCutoff: b.overrideCutoff });
+  if (!r.added) throw new HttpError(409, 'already_in', 'That player is already in this tournament');
   await audit(c.env.DB, u.communityId, u.id, 'participant.add', 'tournament', t.id, undefined, { ...b, ...r });
   return c.json({ ok: true, ...r });
 });
@@ -432,7 +447,7 @@ tournaments.post('/:id/teams', async (c) => {
 tournaments.delete('/:id/teams/:pid', async (c) => {
   const u = requireUser(c);
   const t = await getTournament(c.env.DB, u.communityId, c.req.param('id'));
-  await dissolveTeam(c.env.DB, u, t, c.req.param('pid'), hasRole(u, 'moderator'));
+  await dissolveTeam(c.env.DB, u, t, c.req.param('pid'), hasRole(u, 'moderator'), c.req.query('leave') === '1' || !hasRole(u, 'moderator'));
   return c.json({ ok: true });
 });
 
@@ -504,21 +519,25 @@ tournaments.delete('/:id/participants/:pid', async (c) => {
 /** A member joins a tournament with open registration. */
 tournaments.post('/:id/join', async (c) => {
   const u = requireUser(c);
-  if (!u.playerId || u.role === 'spectator') throw new HttpError(403, 'forbidden', 'Spectators cannot join tournaments');
   const t = await getTournament(c.env.DB, u.communityId, c.req.param('id'));
   const b = await body(c, z.object({ factionId: z.string().max(40).nullish() }));
-  const cfg = parseJson<TournamentConfig>(t.config, null as never);
-  if (t.status === 'registration_open') {
-    const n = await first<{ n: number }>(c.env.DB, "SELECT COUNT(*) n FROM participants WHERE tournament_id = ? AND status = 'active'", t.id);
-    if ((n?.n ?? 0) >= cfg.maxParticipants) throw new HttpError(409, 'full', 'This tournament is full');
-    await run(c.env.DB, 'INSERT OR IGNORE INTO participants (id,tournament_id,player_id,seed,faction_id) VALUES (?,?,?,?,?)', newId('pa_'), t.id, u.playerId, (n?.n ?? 0) + 1, b.factionId ?? null);
-    return c.json({ ok: true, created: 0 });
-  }
-  const late = await lateEntryStatus(c.env.DB, t);
-  if (!late.open || !late.selfJoin) throw new HttpError(409, 'closed', 'Registration is not open');
-  await rateLimit(c, 'late-join', 3, 3600);
-  const r = await addParticipant(c.env.DB, u.id, t, u.playerId, b.factionId ?? null, { selfJoin: true });
-  return c.json({ ok: true, ...r });
+  await rateLimit(c, 'join', 20, 3600, u.id);
+  return c.json({ ok: true, ...(await optIn(c.env.DB, u, t, b.factionId ?? null)) });
+});
+
+/** Opt-in invitations to registered players (inbox, plus one Discord post). */
+tournaments.post('/:id/invitations', async (c) => {
+  const u = requireRole(c, 'moderator');
+  const t = await getTournament(c.env.DB, u.communityId, c.req.param('id'));
+  const b = await body(c, z.object({ playerIds: z.array(z.string().max(40)).min(1).max(256), discord: z.boolean().default(true), message: z.string().trim().max(300).nullish() }));
+  await rateLimit(c, 'tournament-invite', 10, 600, u.id);
+  return c.json(await invitePlayers(c.env, u, t, b.playerIds, { discord: b.discord, message: b.message }));
+});
+tournaments.post('/:id/decline', async (c) => {
+  const u = requireUser(c);
+  const t = await getTournament(c.env.DB, u.communityId, c.req.param('id'));
+  await declineInvite(c.env.DB, u, t);
+  return c.json({ ok: true });
 });
 
 // ---- Engine operations ----

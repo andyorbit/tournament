@@ -1,6 +1,6 @@
 import type { SessionUser } from '../env';
 import type { TournamentConfig } from '../../shared/engine/types';
-import { HttpError, all, first, newId, parseJson, run } from '../lib/util';
+import { HttpError, logError, all, first, newId, parseJson, run } from '../lib/util';
 import { audit, activity } from '../lib/audit';
 import { addParticipant, generateLeague, lateEntryStatus, type TournamentRow } from './tournament';
 
@@ -50,6 +50,9 @@ async function busyPlayers(db: D1Database, tid: string) {
   return new Set(rows.map((r) => r.player_id));
 }
 
+const bracketDrawn = async (db: D1Database, tid: string) =>
+  !!(await first(db, "SELECT 1 FROM matches m JOIN stages s ON s.id = m.stage_id WHERE s.tournament_id = ? AND s.type = 'bracket' LIMIT 1", tid));
+
 export async function createTeam(
   db: D1Database,
   actor: SessionUser,
@@ -71,7 +74,7 @@ export async function createTeam(
   }
   // Players entered on their own (e.g. before the event became 2v2) are folded into the team,
   // as long as they haven't played; their unplayed solo fixtures go.
-  const solo = await all<{ id: string; player_id: string }>(db, "SELECT id, player_id FROM participants WHERE tournament_id = ? AND player_id IN (?,?) AND status = 'active'", t.id, aId, bId);
+  const solo = await all<{ id: string; player_id: string; seed: number | null; faction_id: string | null; joined_at: string }>(db, "SELECT id, player_id, seed, faction_id, joined_at FROM participants WHERE tournament_id = ? AND player_id IN (?,?) AND status = 'active'", t.id, aId, bId);
   for (const sp of solo) {
     const played = await first(db, "SELECT 1 FROM matches WHERE (participant_a = ?1 OR participant_b = ?1) AND status IN ('completed','in_progress','needs_resolution') LIMIT 1", sp.id);
     if (played) throw new HttpError(409, 'played', `${players.find((p) => p.id === sp.player_id)?.display_name} has already played on their own, so can't be moved into a team.`);
@@ -100,25 +103,40 @@ export async function createTeam(
     await activity(db, { communityId: t.community_id, tournamentId: t.id, kind: 'team_formed', actorId: actor.id, entityType: 'player', entityId: teamPlayerId, data: { name } });
     return { teamPlayerId, name, ...r };
   } catch (e) {
-    // Undo the team if the tournament refused it (full, closed, ...).
-    await db.batch([db.prepare('DELETE FROM players WHERE id = ?').bind(teamPlayerId), db.prepare('DELETE FROM teams WHERE id = ?').bind(teamId)]);
+    // Undo the team if the tournament refused it (full, closed, ...), and put back anyone who
+    // was already entered on their own, or they would vanish from the tournament.
+    await db.batch([
+      db.prepare('DELETE FROM players WHERE id = ?').bind(teamPlayerId),
+      db.prepare('DELETE FROM teams WHERE id = ?').bind(teamId),
+      ...solo.map((sp) => db.prepare('INSERT OR IGNORE INTO participants (id,tournament_id,player_id,seed,faction_id,joined_at) VALUES (?,?,?,?,?,?)').bind(sp.id, t.id, sp.player_id, sp.seed, sp.faction_id, sp.joined_at)),
+    ]);
     throw e;
   }
 }
 
-/** Splits a team before it has played. Members (or staff) only. */
-export async function dissolveTeam(db: D1Database, actor: SessionUser, t: TournamentRow, participantId: string, staff: boolean) {
+/**
+ * Splits a team before it has played. Members (or staff) only. Both players stay entered,
+ * waiting for a partner; a member who is leaving goes, and only their partner stays.
+ */
+export async function dissolveTeam(db: D1Database, actor: SessionUser, t: TournamentRow, participantId: string, staff: boolean, leaving = !staff) {
   const pa = await first<{ id: string; player_id: string; team_id: string | null }>(db, 'SELECT pa.id, pa.player_id, tp.team_id FROM participants pa JOIN players tp ON tp.id = pa.player_id WHERE pa.id = ? AND pa.tournament_id = ?', participantId, t.id);
   if (!pa?.team_id) throw new HttpError(404, 'not_found', 'Team not found');
   if (!staff && !(actor.playerId && (await first(db, 'SELECT 1 FROM team_members WHERE team_id = ? AND player_id = ?', pa.team_id, actor.playerId))))
     throw new HttpError(403, 'forbidden', 'Only team members can leave a team');
   const started = await first(db, "SELECT 1 FROM matches WHERE (participant_a = ?1 OR participant_b = ?1) AND status IN ('completed','in_progress','needs_resolution') LIMIT 1", pa.id);
   if (started) throw new HttpError(409, 'played', 'This team has already played. An organiser can withdraw it instead.');
+  if (await bracketDrawn(db, t.id)) throw new HttpError(409, 'bracket', 'The playoffs are already drawn. Reset the playoffs first (Control tab), then change the teams.');
+  const members = await all<{ player_id: string }>(db, 'SELECT player_id FROM team_members WHERE team_id = ?', pa.team_id);
+  if (leaving && !members.some((m) => m.player_id === actor.playerId)) throw new HttpError(403, 'forbidden', 'You are not in this team');
+  const stay = members.filter((m) => !leaving || m.player_id !== actor.playerId);
   await db.batch([
     db.prepare("DELETE FROM matches WHERE (participant_a = ?1 OR participant_b = ?1) AND status IN ('pending','scheduled')").bind(pa.id),
     db.prepare('DELETE FROM participants WHERE id = ?').bind(pa.id),
     db.prepare('DELETE FROM players WHERE id = ?').bind(pa.player_id),
     db.prepare('DELETE FROM teams WHERE id = ?').bind(pa.team_id),
+    ...stay.map((m) =>
+      db.prepare("INSERT INTO participants (id,tournament_id,player_id) VALUES (?,?,?) ON CONFLICT (tournament_id, player_id) DO UPDATE SET status = 'active'").bind(newId('pa_'), t.id, m.player_id),
+    ),
   ]);
   await audit(db, t.community_id, actor.id, 'team.dissolve', 'tournament', t.id, { teamId: pa.team_id }, undefined);
 }
@@ -146,6 +164,7 @@ export async function drawTeams(db: D1Database, actor: SessionUser, t: Tournamen
   if (!isTeamEvent(cfg)) throw new HttpError(400, 'not_team_event', 'This tournament is not a team event');
   const played = await first(db, "SELECT 1 FROM matches WHERE tournament_id = ? AND status IN ('completed','in_progress','needs_resolution') LIMIT 1", t.id);
   if (played) throw new HttpError(409, 'played', 'Matches have been played, so the teams can no longer be re-drawn. Split and re-pair individual teams instead.');
+  if (await bracketDrawn(db, t.id)) throw new HttpError(409, 'bracket', 'The playoffs are already drawn. Reset the playoffs first (Control tab), then draw the teams.');
   const parts = await all<{ id: string; player_id: string; team_id: string | null }>(
     db,
     "SELECT pa.id, pa.player_id, p.team_id FROM participants pa JOIN players p ON p.id = pa.player_id WHERE pa.tournament_id = ? AND pa.status = 'active'",
@@ -177,7 +196,17 @@ export async function drawTeams(db: D1Database, actor: SessionUser, t: Tournamen
   const leftover = ids.length % 2 ? [ids[ids.length - 1]] : [];
   // Rebuild fixtures for the new teams if the league had them (or the event is running).
   const hadLeague = await first(db, "SELECT 1 FROM stages WHERE tournament_id = ? AND type = 'round_robin' AND status != 'pending'", t.id);
-  if ((hadLeague || t.status === 'active') && !leftover.length && teams.length >= 2) await generateLeague(db, actor, t.id).catch(() => undefined);
+  // The draw itself stands if fixtures can't be built, but the organiser is told why.
+  let fixturesProblem: string | null = null;
+  if (hadLeague || t.status === 'active') {
+    if (leftover.length) fixturesProblem = 'One player is left without a partner, so fixtures were not generated. Pair or remove them, then use Control → Generate fixtures.';
+    else if (teams.length < 2) fixturesProblem = 'At least two teams are needed before fixtures can be generated.';
+    else
+      await generateLeague(db, actor, t.id).catch((e) => {
+        if (!(e instanceof HttpError)) logError('draw fixtures', e);
+        fixturesProblem = `Fixtures were not generated: ${e instanceof HttpError ? e.message : 'something went wrong on our side. Use Control → Generate fixtures.'}`;
+      });
+  }
   const data: DrawData = {
     players: ids.map((id) => {
       const p = info.find((x) => x.id === id);
@@ -191,7 +220,7 @@ export async function drawTeams(db: D1Database, actor: SessionUser, t: Tournamen
   await run(db, 'INSERT INTO team_draws (id, tournament_id, created_by, reveal_at, data) VALUES (?,?,?,?,?)', id, t.id, actor.id, revealAt, JSON.stringify(data));
   await audit(db, t.community_id, actor.id, 'team.draw', 'tournament', t.id, undefined, { drawId: id, teams: teams.length });
   await activity(db, { communityId: t.community_id, tournamentId: t.id, kind: 'team_draw', actorId: actor.id, entityType: 'tournament', entityId: t.id, data: { teams: teams.length } });
-  return { id, revealAt, data };
+  return { id, revealAt, data, fixturesProblem };
 }
 
 export async function latestDraw(db: D1Database, tid: string) {

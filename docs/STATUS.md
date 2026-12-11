@@ -10,8 +10,9 @@ Status as of 3 December 2026. ✅ = working and tested · 🟡 = partial (detail
 | D1 schema (communities, users, identities, players, games, factions, heroes, maps, templates, tournaments, stages, participants, teams, matches, individual games, results history, adjustments, rule versions, availability, readiness, media, attachments, notes, reactions, posts, activity, achievements, notification rules/templates/preferences/outbox/deliveries, push subscriptions, invitations, audit, snapshots, site config) | ✅ |
 | Password sign-in (PBKDF2 via Web Crypto), HTTP-only `__Host-` cookies, session rotation, sign out everywhere | ✅ |
 | Owner bootstrap via `BOOTSTRAP_TOKEN` secret | ✅ |
-| Invitations: expiring, revocable, single/multi-use, email-restricted, tournament join, claim a pre-created player | ✅ |
-| Email magic links & email verification | 🟡 code complete and safe (POST-to-consume, hashed single-use tokens); needs an email provider before use in production |
+| Invitations: expiring, revocable, single/multi-use/unlimited, tournament join, claim a pre-created player | ✅ |
+| Discord-only sign-up (email retired; password sign-in stays only until every older member has linked Discord) | ✅ |
+| Opt-in tournament invitations: Discord post mentioning selected players + site inbox, accept/decline | ✅ |
 | Discord OAuth sign-in & account linking (state + cookie nonce, proof of both identities, no merging on unverified email) | 🟡 implemented, needs `DISCORD_CLIENT_ID/SECRET` |
 | Roles (owner/admin/moderator/player/spectator) enforced server-side on every endpoint | ✅ |
 | Access modes: private (default), public viewing, open; per-tournament and per-profile visibility, inherited by media | ✅ (open self-registration has no sign-up form yet; use multi-use invitations) |
@@ -58,7 +59,6 @@ Status as of 3 December 2026. ✅ = working and tested · 🟡 = partial (detail
 | Website inbox | ✅ |
 | Discord webhooks with restricted @mentions | ✅ (needs a webhook URL per tournament) |
 | One-click picture posts to Discord (fixtures / results / standings / playoffs, themed, with preview and controls) | ✅ |
-| Email | 🟡 provider code ready; needs Cloudflare Email Sending binding + sender domain |
 | Web Push | ⛔ subscription and VAPID sending not implemented; the channel reports "not available" |
 | Discord bot slash commands / DMs | ⛔ |
 | Weekly digest | ⛔ |
@@ -111,7 +111,6 @@ All on Cloudflare's free tier for a small group: Workers (100k requests/day; the
 | --- | --- | --- |
 | Discord webhook URLs, voice room links | Discord announcements/reminders, "Join room" buttons | Admin → tournament → Discord |
 | `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET` | "Continue with Discord" sign-in/linking | README → Discord |
-| A domain with Cloudflare Email Sending, `send_email` binding, `EMAIL_FROM` | Email reminders, magic links, email verification | README → Email |
 | Official game artwork you're permitted to use | Replacing the original placeholder art | Admin → Media library / Branding |
 | Real map names | The three maps are labelled placeholders | Admin → Games → Dawn of War IV |
 

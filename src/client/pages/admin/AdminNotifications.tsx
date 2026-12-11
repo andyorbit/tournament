@@ -239,7 +239,7 @@ function RuleEditor({ rule, templates, triggers, onClose, onSaved }: { rule: Par
           </div>
         </div>
         <div className="row" role="group" aria-label="Channels">
-          {['inbox', 'email', 'discord', 'push'].map((ch) => (
+          {['inbox', 'discord', 'push'].map((ch) => (
             <label key={ch} className="check">
               <input type="checkbox" checked={r.channels?.includes(ch)} onChange={(e) => setR({ ...r, channels: e.target.checked ? [...(r.channels ?? []), ch] : (r.channels ?? []).filter((x) => x !== ch) })} />
               {ch}
@@ -281,7 +281,7 @@ function TemplateEditor({ t, triggers, onClose, onSaved }: { t: Partial<Tpl>; tr
             </select>
           </div>
           <div className="field">
-            <label htmlFor="ts">Email subject / title</label>
+            <label htmlFor="ts">Title</label>
             <input id="ts" type="text" value={x.subject ?? ''} onChange={(e) => setX({ ...x, subject: e.target.value })} />
           </div>
           <div className="field">
@@ -316,7 +316,7 @@ function TemplateEditor({ t, triggers, onClose, onSaved }: { t: Partial<Tpl>; tr
             <div className="stack-sm">
               {prev.unknown.length > 0 && <div className="notice bad">Unknown variables: {prev.unknown.join(', ')}</div>}
               <div className="plate tight">
-                <div className="ui tiny muted">Email</div>
+                <div className="ui tiny muted">Inbox</div>
                 <strong>{prev.subject}</strong>
                 <p className="small">{prev.text}</p>
               </div>

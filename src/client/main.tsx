@@ -13,10 +13,10 @@ import '@fontsource/inter/600.css';
 import './styles/app.css';
 import { AppProvider, useApp } from './lib/app';
 import { Layout } from './components/Layout';
-import { Loading } from './components/ui';
+import { ErrorState, Loading } from './components/ui';
 import Home from './pages/Home';
 import Dashboard from './pages/Dashboard';
-import { Login, Setup, Invite, MagicLogin, VerifyEmail, Privacy } from './pages/Auth';
+import { Login, Setup, Invite, Privacy } from './pages/Auth';
 import { TournamentHome, Standings, Fixtures, Playoffs, Rules, TournamentList } from './pages/Tournament';
 import Live from './pages/Live';
 import TeamDraw from './pages/TeamDraw';
@@ -38,10 +38,11 @@ function ScrollTop() {
 }
 
 function Gate({ children }: { children: ReactNode }) {
-  const { me, site } = useApp();
+  const { me, site, bootError, retryBoot } = useApp();
   const loc = useLocation();
+  if (bootError && (!me || !site)) return <ErrorState error={bootError} retry={retryBoot} />;
   if (!me || !site) return <Loading />;
-  const open = ['/login', '/setup', '/privacy', '/verify-email'].some((p) => loc.pathname.startsWith(p)) || loc.pathname.startsWith('/invite/') || loc.pathname.startsWith('/login/');
+  const open = ['/login', '/setup', '/privacy', '/invite/'].some((p) => loc.pathname.startsWith(p));
   if (me.needsSetup && loc.pathname !== '/setup') return <Navigate to="/setup" replace />;
   if (!me.user && me.accessMode === 'private' && !open) return <Navigate to={`/login?next=${encodeURIComponent(loc.pathname + loc.search)}`} replace />;
   return <>{children}</>;
@@ -85,8 +86,6 @@ function App() {
               <Route path="/community" element={<Community />} />
               <Route path="/notifications" element={<Notifications />} />
               <Route path="/login" element={<Login />} />
-              <Route path="/login/magic" element={<MagicLogin />} />
-              <Route path="/verify-email" element={<VerifyEmail />} />
               <Route path="/setup" element={<Setup />} />
               <Route path="/invite/:token" element={<Invite />} />
               <Route path="/privacy" element={<Privacy />} />

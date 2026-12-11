@@ -19,8 +19,7 @@
   "triggers": { "crons": ["* * * * *"] },
   "vars": {
     "ENVIRONMENT": "production",
-    "APP_URL": "https://tournament.andyorbit.workers.dev",
-    "EMAIL_FROM": ""
+    "APP_URL": "https://tournament.andyorbit.workers.dev"
   },
   "env": {
     "staging": {
@@ -32,8 +31,7 @@
       "triggers": { "crons": ["* * * * *"] },
       "vars": {
         "ENVIRONMENT": "staging",
-        "APP_URL": "https://tournament-staging.andyorbit.workers.dev",
-        "EMAIL_FROM": ""
+        "APP_URL": "https://tournament-staging.andyorbit.workers.dev"
       }
     }
   }

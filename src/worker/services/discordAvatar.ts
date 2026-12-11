@@ -1,5 +1,5 @@
 import type { Env } from '../env';
-import { HttpError, first, newId, run } from '../lib/util';
+import { HttpError, logError, first, newId, run } from '../lib/util';
 
 /**
  * Copies a member's linked Discord avatar into R2 and sets it as their player avatar.
@@ -30,4 +30,7 @@ export async function importDiscordAvatar(env: Env, userId: string, opts: { only
 }
 
 /** Best effort: never let an avatar problem break sign-in. */
-export const autoImportDiscordAvatar = (env: Env, userId: string) => importDiscordAvatar(env, userId, { onlyIfMissing: true }).catch(() => null);
+export const autoImportDiscordAvatar = (env: Env, userId: string) => importDiscordAvatar(env, userId, { onlyIfMissing: true }).catch((e) => {
+    if (!(e instanceof HttpError)) logError('discord avatar', e); // having no Discord avatar is normal
+    return null;
+  });

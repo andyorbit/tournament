@@ -1,5 +1,6 @@
 import type { Env } from '../env';
 import { all, first, logError, newId, nowIso, parseJson, run } from '../lib/util';
+import { discordUrl } from '../lib/discord';
 import { inWindow } from '../../shared/engine/time';
 import { DEFAULT_TEMPLATES, renderTemplate, type TemplateVars } from '../../shared/templates';
 
@@ -28,7 +29,7 @@ export const TRIGGERS = [
   'weekly_summary',
 ] as const;
 export type Trigger = (typeof TRIGGERS)[number];
-export const CHANNELS = ['inbox', 'email', 'discord', 'push'] as const;
+export const CHANNELS = ['inbox', 'discord', 'push'] as const;
 export type Channel = (typeof CHANNELS)[number];
 
 export async function emitEvent(db: D1Database, e: { communityId: string; tournamentId?: string | null; type: string; entityId?: string | null; payload?: unknown; sandbox?: boolean }) {
@@ -72,10 +73,13 @@ async function rulesFor(db: D1Database, communityId: string, trigger: string, to
   return rules.filter((r) => r.scope_type === 'global' || (r.scope_type === 'tournament' && r.scope_id === tournamentId) || (r.scope_type === 'game' && r.scope_id === t?.game_id));
 }
 
+/** SQL: player `p` takes part as participant `pa`, alone or as one of its team's members. */
+const PLAYS_AS = '(p.id = pa.player_id OR p.id IN (SELECT tm.player_id FROM team_members tm JOIN players tp ON tp.team_id = tm.team_id WHERE tp.id = pa.player_id))';
+
 async function matchUserIds(db: D1Database, matchId: string): Promise<string[]> {
   const r = await all<{ user_id: string }>(
     db,
-    `SELECT p.user_id FROM matches m JOIN participants pa ON pa.id IN (m.participant_a, m.participant_b) JOIN players p ON p.id = pa.player_id
+    `SELECT p.user_id FROM matches m JOIN participants pa ON pa.id IN (m.participant_a, m.participant_b) JOIN players p ON ${PLAYS_AS}
       WHERE m.id = ? AND p.user_id IS NOT NULL`,
     matchId,
   );
@@ -88,7 +92,7 @@ async function recipientsFor(db: D1Database, rule: RuleRow, ev: { tournament_id:
   if (rule.recipients === 'admins') return (await all<{ id: string }>(db, "SELECT id FROM users WHERE community_id = ? AND role IN ('owner','admin') AND status = 'active'", ev.community_id)).map((x) => x.id);
   if (rule.recipients === 'all_players') return (await all<{ id: string }>(db, "SELECT id FROM users WHERE community_id = ? AND status = 'active'", ev.community_id)).map((x) => x.id);
   if (ev.tournament_id) {
-    const users = await all<{ user_id: string }>(db, "SELECT p.user_id FROM participants pa JOIN players p ON p.id = pa.player_id WHERE pa.tournament_id = ? AND pa.status = 'active' AND p.user_id IS NOT NULL", ev.tournament_id);
+    const users = await all<{ user_id: string }>(db, `SELECT p.user_id FROM participants pa JOIN players p ON ${PLAYS_AS} WHERE pa.tournament_id = ? AND pa.status = 'active' AND p.user_id IS NOT NULL`, ev.tournament_id);
     // community-activity subscribers also hear about tournament-wide events
     const subs = await all<{ user_id: string }>(db, 'SELECT user_id FROM notification_preferences WHERE community_activity = 1');
     return [...new Set([...users.map((u) => u.user_id), ...(rule.recipients === 'tournament_players' ? subs.map((s) => s.user_id) : [])])];
@@ -234,7 +238,7 @@ export async function dispatch(env: Env, limit = 40) {
       }
     } catch (e) {
       logError('dispatch', e);
-      await run(db, "UPDATE deliveries SET status = 'pending', attempts = attempts + 1, next_attempt_at = ?, last_error = ? WHERE id = ?", new Date(Date.now() + 120_000).toISOString(), 'internal error', d.id);
+      await run(db, "UPDATE deliveries SET status = CASE WHEN attempts >= 4 THEN 'failed' ELSE 'pending' END, attempts = attempts + 1, next_attempt_at = ?, last_error = ? WHERE id = ?", new Date(Date.now() + 120_000).toISOString(), 'internal error', d.id);
     }
   }
   return { claimed: claimed.length, sent };
@@ -276,7 +280,7 @@ async function buildVars(env: Env, d: DeliveryRow, userId: string | null): Promi
       d.match_id,
     );
     if (m) {
-      const mine = myPlayer && (await first<{ id: string }>(db, 'SELECT id FROM participants WHERE id = ? AND player_id = ?', m.pb, myPlayer)) ? 'b' : 'a';
+      const mine = myPlayer && (await first<{ id: string }>(db, `SELECT pa.id FROM participants pa JOIN players p ON ${PLAYS_AS} WHERE pa.id = ? AND p.id = ?`, m.pb, myPlayer)) ? 'b' : 'a';
       vars.opponentName = mine === 'a' ? m.nb : m.na;
       vars.faction = (mine === 'a' ? m.fa : m.fb) ?? '';
       vars.matchTitle = `${m.na} vs ${m.nb}`;
@@ -311,7 +315,7 @@ async function deliverOne(env: Env, d: DeliveryRow): Promise<ProviderResult> {
       d.user_id,
     );
     if (!pref || pref.status !== 'active') return { ok: false, skipped: 'User inactive' };
-    const ch = parseJson<Record<string, boolean>>(pref.channels, { inbox: true, email: true, discord: true, push: true });
+    const ch = parseJson<Record<string, boolean>>(pref.channels, { inbox: true, discord: true, push: true });
     if (ch[d.channel] === false) return { ok: false, skipped: 'Channel disabled by player' };
     const cats = parseJson<Record<string, boolean>>(pref.categories, {});
     if (cats[d.trigger] === false && d.channel !== 'inbox') return { ok: false, skipped: 'Category disabled by player' };
@@ -333,39 +337,10 @@ async function deliverOne(env: Env, d: DeliveryRow): Promise<ProviderResult> {
       await run(db, 'INSERT INTO inbox (id,user_id,title,body,url) VALUES (?,?,?,?,?)', newId('in_'), d.user_id, renderTemplate(tpl.subject, vars, 'text'), renderTemplate(tpl.body, vars, 'text'), url.replace(env.APP_URL.replace(/\/$/, ''), '') || '/');
       return { ok: true };
     }
-    case 'email':
-      return sendEmail(env, d.user_id, renderTemplate(tpl.subject, vars, 'text'), renderTemplate(tpl.body, vars, 'text'), renderTemplate(tpl.body, vars, 'html'), url);
     case 'discord':
       return sendDiscord(env, d, renderTemplate(tpl.discord, vars, 'discord'), vars);
     case 'push':
       return { ok: false, skipped: env.VAPID_PRIVATE_KEY ? 'Web Push delivery is not implemented yet' : 'Web Push not configured' };
-  }
-}
-
-export async function sendEmail(env: Env, userId: string | null, subject: string, text: string, html: string, url: string): Promise<ProviderResult> {
-  if (!userId) return { ok: false, skipped: 'No recipient' };
-  const u = await first<{ email: string | null; email_verified_at: string | null }>(env.DB, 'SELECT email, email_verified_at FROM users WHERE id = ?', userId);
-  if (!u?.email || !u.email_verified_at) return { ok: false, skipped: 'Player has no verified email' };
-  return sendRawEmail(env, u.email, subject, text, `<div style="font-family:Georgia,serif;background:#0d0e10;color:#ece6d8;padding:24px"><p>${html.replace(/\n/g, '<br>')}</p><p><a style="color:#c9a24a" href="${encodeURI(url)}">Open</a></p></div>`);
-}
-
-/**
- * Cloudflare Email Sending via the `EMAIL` binding. Without the binding (or EMAIL_FROM) email is
- * reported as "not configured" — never as sent. In development the message is logged instead.
- * Note: Cloudflare may restrict recipients to addresses verified on the account; the provider
- * surfaces that as an error which is recorded in delivery history.
- */
-export async function sendRawEmail(env: Env, to: string, subject: string, text: string, html: string): Promise<ProviderResult> {
-  if (env.ENVIRONMENT === 'development' && !env.EMAIL) {
-    console.log(`[dev-email] to=${to} subject=${subject}\n${text}`);
-    return { ok: true };
-  }
-  if (!env.EMAIL || !env.EMAIL_FROM) return { ok: false, skipped: 'Email not configured' };
-  try {
-    await env.EMAIL.send({ to, from: env.EMAIL_FROM, subject, text, html });
-    return { ok: true };
-  } catch (e) {
-    return { ok: false, error: `Email provider: ${(e as Error).message}` };
   }
 }
 
@@ -401,14 +376,14 @@ async function sendDiscord(env: Env, d: DeliveryRow, content: string, vars: Temp
     mentions = (
       await all<{ provider_user_id: string }>(
         env.DB,
-        `SELECT ai.provider_user_id FROM matches m JOIN participants pa ON pa.id IN (m.participant_a, m.participant_b) JOIN players p ON p.id = pa.player_id
+        `SELECT ai.provider_user_id FROM matches m JOIN participants pa ON pa.id IN (m.participant_a, m.participant_b) JOIN players p ON ${PLAYS_AS}
           JOIN auth_identities ai ON ai.user_id = p.user_id AND ai.provider = 'discord' WHERE m.id = ?`,
         d.match_id,
       )
     ).map((x) => x.provider_user_id);
   }
   const mentionText = d.trigger === 'match_upcoming' && mentions.length ? mentions.map((id) => `<@${id}>`).join(' ') + ' ' : '';
-  const res = await fetch(hook + '?wait=true', {
+  const res = await fetch(discordUrl(env, hook) + '?wait=true', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({
@@ -424,15 +399,15 @@ async function sendDiscord(env: Env, d: DeliveryRow, content: string, vars: Temp
 
 /** Default rules created for a new community (all editable in Administration). */
 export const DEFAULT_RULES: { name: string; trigger: Trigger; offset: number; channels: Channel[]; recipients?: string }[] = [
-  { name: 'Match scheduled', trigger: 'match_scheduled', offset: 0, channels: ['inbox', 'email'] },
-  { name: '24 hours before a match', trigger: 'match_upcoming', offset: -1440, channels: ['email'] },
-  { name: '1 hour before a match', trigger: 'match_upcoming', offset: -60, channels: ['email', 'discord'] },
+  { name: 'Match scheduled', trigger: 'match_scheduled', offset: 0, channels: ['inbox'] },
+  { name: '24 hours before a match', trigger: 'match_upcoming', offset: -1440, channels: ['inbox', 'discord'] },
+  { name: '1 hour before a match', trigger: 'match_upcoming', offset: -60, channels: ['discord'] },
   { name: '10 minutes before a match', trigger: 'match_upcoming', offset: -10, channels: ['discord', 'push'] },
-  { name: 'Match rescheduled', trigger: 'match_rescheduled', offset: 0, channels: ['email', 'discord', 'inbox'] },
-  { name: 'Match cancelled', trigger: 'match_cancelled', offset: 0, channels: ['email', 'inbox'] },
+  { name: 'Match rescheduled', trigger: 'match_rescheduled', offset: 0, channels: ['discord', 'inbox'] },
+  { name: 'Match cancelled', trigger: 'match_cancelled', offset: 0, channels: ['inbox'] },
   { name: 'Result posted', trigger: 'match_completed', offset: 0, channels: ['inbox', 'discord'] },
-  { name: 'Playoffs generated', trigger: 'playoffs_generated', offset: 0, channels: ['inbox', 'email'], recipients: 'tournament_players' },
-  { name: 'Champion crowned', trigger: 'champion_crowned', offset: 0, channels: ['inbox', 'email', 'discord'], recipients: 'tournament_players' },
+  { name: 'Playoffs generated', trigger: 'playoffs_generated', offset: 0, channels: ['inbox'], recipients: 'tournament_players' },
+  { name: 'Champion crowned', trigger: 'champion_crowned', offset: 0, channels: ['inbox', 'discord'], recipients: 'tournament_players' },
 ];
 
 export async function seedDefaultRules(db: D1Database, communityId: string) {

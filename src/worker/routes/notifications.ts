@@ -4,7 +4,7 @@ import type { AppEnv } from '../env';
 import { HttpError, all, body, first, newId, nowIso, parseJson, requireRole, requireUser, run } from '../lib/util';
 import { rateLimit } from '../lib/rate';
 import { audit } from '../lib/audit';
-import { CHANNELS, TRIGGERS, sendEmail } from '../services/notify';
+import { CHANNELS, TRIGGERS } from '../services/notify';
 import { DEFAULT_TEMPLATES, TEMPLATE_VARIABLES, renderTemplate, unknownVariables } from '../../shared/templates';
 
 export const notifications = new Hono<AppEnv>();
@@ -24,7 +24,7 @@ notifications.post('/inbox/read', async (c) => {
 });
 
 const prefInput = z.object({
-  channels: z.object({ inbox: z.boolean(), email: z.boolean(), discord: z.boolean(), push: z.boolean() }).partial().optional(),
+  channels: z.object({ inbox: z.boolean(), discord: z.boolean(), push: z.boolean() }).partial().optional(),
   categories: z.record(z.string().max(40), z.boolean()).optional(),
   quietStart: z.string().regex(/^\d\d:\d\d$/).nullish(),
   quietEnd: z.string().regex(/^\d\d:\d\d$/).nullish(),
@@ -42,7 +42,7 @@ notifications.get('/me/notification-preferences', async (c) => {
   return c.json({
     preferences: { channels: parseJson(p!.channels, {}), categories: parseJson(p!.categories, {}), quietStart: p!.quiet_start, quietEnd: p!.quiet_end, mutedUntil: p!.muted_until, communityActivity: !!p!.community_activity, digest: p!.digest },
     adminDefaults: rules.map((r) => ({ ...(r as object), channels: parseJson((r as { channels: string }).channels, []) })),
-    availability: { email: !!(c.env.EMAIL && c.env.EMAIL_FROM) || c.env.ENVIRONMENT === 'development', emailVerified: u.emailVerified, discordLinked, push: !!c.env.VAPID_PUBLIC_KEY },
+    availability: { discordLinked, push: !!c.env.VAPID_PUBLIC_KEY },
     triggers: TRIGGERS,
   });
 });
@@ -78,8 +78,6 @@ notifications.post('/me/test-notification', async (c) => {
   const results: Record<string, string> = {};
   await run(c.env.DB, 'INSERT INTO inbox (id, user_id, title, body, url) VALUES (?,?,?,?,?)', newId('in_'), u.id, 'Test notification', 'Your notification inbox works.', '/notifications');
   results.inbox = 'Delivered';
-  const e = await sendEmail(c.env, u.id, 'Test notification', 'Your email notifications work.', 'Your email notifications work.', c.env.APP_URL);
-  results.email = e.ok ? (c.env.ENVIRONMENT === 'development' && !c.env.EMAIL ? 'Logged to the dev console (no email provider in development)' : 'Sent') : e.skipped ?? e.error ?? 'Failed';
   results.discord = 'Discord messages go to tournament channels via webhooks — use "Send test" in Administration → Discord.';
   results.push = c.env.VAPID_PUBLIC_KEY ? 'Web Push delivery is not implemented yet' : 'Web Push is not configured on this site';
   return c.json({ results });

@@ -2,15 +2,16 @@ import { Hono } from 'hono';
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import { z } from 'zod';
 import type { AppEnv } from '../env';
-import { HttpError, body, first, newId, nowIso, parseJson, requireUser, run, all } from '../lib/util';
+import { HttpError, logError, body, first, newId, nowIso, parseJson, requireUser, run, all } from '../lib/util';
 import { hashPassword, randomToken, sha256Hex, timingSafeEqual, verifyPassword } from '../lib/crypto';
 import { createSession, destroySession } from '../lib/session';
 import { rateLimit } from '../lib/rate';
 import { audit } from '../lib/audit';
 import { ensureCommunity, ensureDefaultGame } from '../services/bootstrap';
-import { sendRawEmail } from '../services/notify';
+import { discordUrl } from '../lib/discord';
 import { autoImportDiscordAvatar } from '../services/discordAvatar';
 import { addParticipant, type TournamentRow } from '../services/tournament';
+import { inviteUsedUp } from '../../shared/invites';
 
 export const auth = new Hono<AppEnv>();
 
@@ -18,8 +19,11 @@ const emailSchema = z.string().trim().toLowerCase().email().max(200);
 const passwordSchema = z.string().min(10, 'Use at least 10 characters').max(200);
 const nameSchema = z.string().trim().min(1).max(40);
 
-const emailConfigured = (env: AppEnv['Bindings']) => !!(env.EMAIL && env.EMAIL_FROM) || env.ENVIRONMENT === 'development';
 const discordConfigured = (env: AppEnv['Bindings']) => !!(env.DISCORD_CLIENT_ID && env.DISCORD_CLIENT_SECRET);
+
+/** Members from before Discord-only sign-up, who can still only sign in with a password. */
+const hasLegacyMembers = async (db: D1Database) =>
+  !!(await first(db, "SELECT 1 FROM users u WHERE u.status = 'active' AND u.password_hash IS NOT NULL AND NOT EXISTS (SELECT 1 FROM auth_identities ai WHERE ai.user_id = u.id AND ai.provider = 'discord') LIMIT 1"));
 
 auth.get('/me', async (c) => {
   const u = c.get('user');
@@ -27,6 +31,8 @@ auth.get('/me', async (c) => {
   const community = await first<{ access_mode: string; name: string }>(c.env.DB, 'SELECT access_mode, name FROM communities ORDER BY created_at LIMIT 1');
   let identities: { provider: string; provider_username: string | null }[] = [];
   let hasPassword = false;
+  // Sign-in is by Discord. The password form only stays while some member hasn't linked Discord yet.
+  const legacy = await hasLegacyMembers(c.env.DB);
   if (u) {
     identities = await all(c.env.DB, 'SELECT provider, provider_username FROM auth_identities WHERE user_id = ?', u.id);
     hasPassword = !!(await first<{ p: string | null }>(c.env.DB, 'SELECT password_hash p FROM users WHERE id = ?', u.id))?.p;
@@ -35,7 +41,7 @@ auth.get('/me', async (c) => {
     user: u ? { id: u.id, role: u.role, email: u.email, emailVerified: u.emailVerified, timezone: u.timezone, playerId: u.playerId, displayName: u.displayName, identities, hasPassword } : null,
     needsSetup: !users?.n,
     accessMode: community?.access_mode ?? 'private',
-    providers: { password: true, discord: discordConfigured(c.env), email: emailConfigured(c.env) },
+    providers: { password: legacy || !discordConfigured(c.env), discord: discordConfigured(c.env) },
     environment: c.env.ENVIRONMENT,
   });
 });
@@ -61,13 +67,16 @@ auth.post('/setup', async (c) => {
   return c.json({ ok: true });
 });
 
+const SUSPENDED = 'This account is suspended. Ask an organiser to reinstate it.';
+
 auth.post('/login', async (c) => {
   const b = await body(c, z.object({ email: emailSchema, password: z.string().max(200) }));
   await rateLimit(c, 'login-ip', 20, 900);
   await rateLimit(c, 'login-acct', 8, 900, b.email);
   const u = await first<{ id: string; password_hash: string | null; status: string }>(c.env.DB, 'SELECT id, password_hash, status FROM users WHERE email = ?', b.email);
   const ok = await verifyPassword(b.password, u?.password_hash ?? null);
-  if (!u || !ok || u.status !== 'active') throw new HttpError(401, 'bad_credentials', 'Email or password is incorrect');
+  if (!u || !ok) throw new HttpError(401, 'bad_credentials', 'Email or password is incorrect');
+  if (u.status !== 'active') throw new HttpError(403, 'suspended', SUSPENDED);
   await createSession(c, u.id);
   return c.json({ ok: true });
 });
@@ -95,7 +104,7 @@ auth.post('/password', async (c) => {
   return c.json({ ok: true });
 });
 
-// ---- Magic links / email verification. Links open a page; the page POSTs to consume (no state change on GET). ----
+// ---- Single-use tokens (Discord sign-in state) ----
 async function issueToken(db: D1Database, purpose: string, data: { userId?: string | null; email?: string | null; extra?: unknown }, ttlMin: number) {
   const token = randomToken(32);
   await run(db, 'INSERT INTO auth_tokens (id,purpose,user_id,email,data,expires_at) VALUES (?,?,?,?,?,?)', await sha256Hex(token), purpose, data.userId ?? null, data.email ?? null, JSON.stringify(data.extra ?? {}), new Date(Date.now() + ttlMin * 60000).toISOString());
@@ -110,57 +119,6 @@ async function consumeToken(db: D1Database, token: string, purpose: string) {
   if (!upd.meta.changes) throw new HttpError(400, 'invalid_token', 'This link has already been used');
   return r;
 }
-
-auth.post('/magic', async (c) => {
-  const b = await body(c, z.object({ email: emailSchema }));
-  await rateLimit(c, 'magic-ip', 10, 3600);
-  await rateLimit(c, 'magic-acct', 3, 900, b.email);
-  if (!emailConfigured(c.env)) throw new HttpError(400, 'not_configured', 'Email sign-in is not configured on this site');
-  const u = await first<{ id: string; email_verified_at: string | null }>(c.env.DB, "SELECT id, email_verified_at FROM users WHERE email = ? AND status = 'active'", b.email);
-  // Only verified addresses can be used for passwordless sign-in. Same response either way (no enumeration).
-  if (u?.email_verified_at) {
-    const token = await issueToken(c.env.DB, 'magic', { userId: u.id, email: b.email }, 15);
-    const link = `${c.env.APP_URL}/login/magic?token=${token}`;
-    await sendRawEmail(c.env, b.email, 'Your sign-in link', `Sign in: ${link}\nThis link expires in 15 minutes.`, `Sign in: <a href="${link}">${link}</a>`);
-  }
-  return c.json({ ok: true, message: 'If that address belongs to a verified account, a sign-in link is on its way.' });
-});
-
-auth.post('/magic/consume', async (c) => {
-  await rateLimit(c, 'magic-consume', 20, 900);
-  const b = await body(c, z.object({ token: z.string().min(20).max(100) }));
-  const t = await consumeToken(c.env.DB, b.token, 'magic');
-  await createSession(c, t.user_id!);
-  return c.json({ ok: true });
-});
-
-auth.post('/verify-email/request', async (c) => {
-  const u = requireUser(c);
-  await rateLimit(c, 'verify', 5, 3600, u.id);
-  if (!u.email) throw new HttpError(400, 'no_email', 'Add an email address first');
-  if (!emailConfigured(c.env)) throw new HttpError(400, 'not_configured', 'Email is not configured yet — ask the site owner.');
-  const token = await issueToken(c.env.DB, 'verify', { userId: u.id, email: u.email }, 60 * 24);
-  const link = `${c.env.APP_URL}/verify-email?token=${token}`;
-  const r = await sendRawEmail(c.env, u.email, 'Verify your email', `Confirm your address: ${link}`, `Confirm your address: <a href="${link}">${link}</a>`);
-  if (!r.ok) throw new HttpError(502, 'email_failed', r.skipped ?? r.error ?? 'Could not send email');
-  return c.json({ ok: true });
-});
-
-auth.post('/verify-email/confirm', async (c) => {
-  const b = await body(c, z.object({ token: z.string().min(20).max(100) }));
-  const t = await consumeToken(c.env.DB, b.token, 'verify');
-  await run(c.env.DB, 'UPDATE users SET email_verified_at = ? WHERE id = ? AND email = ?', nowIso(), t.user_id, t.email);
-  return c.json({ ok: true });
-});
-
-auth.put('/email', async (c) => {
-  const u = requireUser(c);
-  const b = await body(c, z.object({ email: emailSchema }));
-  const clash = await first(c.env.DB, 'SELECT 1 FROM users WHERE email = ? AND id != ?', b.email, u.id);
-  if (clash) throw new HttpError(409, 'taken', 'That email cannot be used');
-  await run(c.env.DB, 'UPDATE users SET email = ?, email_verified_at = NULL WHERE id = ?', b.email, u.id);
-  return c.json({ ok: true });
-});
 
 // ---- Invitations ----
 interface InviteRow {
@@ -177,9 +135,16 @@ interface InviteRow {
   created_by: string | null;
 }
 
+const CLAIMED = 'The player record on this invitation has already been claimed. Ask the organiser for a new link.';
+
 async function loadInvite(db: D1Database, token: string): Promise<InviteRow> {
   const inv = await first<InviteRow>(db, 'SELECT * FROM invitations WHERE token_hash = ?', await sha256Hex(token));
-  if (!inv || inv.revoked_at || inv.expires_at < nowIso() || inv.uses >= inv.max_uses) throw new HttpError(400, 'invalid_invite', 'This invitation is invalid, used or expired');
+  const refuse = (why: string) => new HttpError(400, 'invalid_invite', `${why} Ask the organiser for a new link.`);
+  if (!inv) throw refuse('This invitation link is not valid. Check that you copied all of it.');
+  if (inv.revoked_at) throw refuse('This invitation has been withdrawn.');
+  if (inv.expires_at < nowIso()) throw refuse('This invitation has expired.');
+  if (inviteUsedUp(inv.uses, inv.max_uses)) throw refuse('This invitation has already been used the maximum number of times.');
+  if (inv.email) throw refuse('This older invitation was tied to an email address, which is no longer used.');
   return inv;
 }
 
@@ -188,45 +153,61 @@ auth.post('/invite/inspect', async (c) => {
   const b = await body(c, z.object({ token: z.string().min(20).max(100) }));
   const inv = await loadInvite(c.env.DB, b.token);
   const t = inv.tournament_id ? await first<{ name: string }>(c.env.DB, 'SELECT name FROM tournaments WHERE id = ?', inv.tournament_id) : null;
-  const p = inv.player_id ? await first<{ display_name: string }>(c.env.DB, 'SELECT display_name FROM players WHERE id = ?', inv.player_id) : null;
-  return c.json({ emailRestricted: !!inv.email, tournament: t?.name ?? null, playerName: p?.display_name ?? null, role: inv.role, discord: discordConfigured(c.env) });
+  const p = inv.player_id ? await first<{ display_name: string; user_id: string | null }>(c.env.DB, 'SELECT display_name, user_id FROM players WHERE id = ?', inv.player_id) : null;
+  if (inv.player_id && (!p || p.user_id)) throw new HttpError(400, 'invalid_invite', CLAIMED);
+  const games = await all<{ id: string; name: string }>(c.env.DB, "SELECT id, name FROM games WHERE community_id = ? AND status = 'active' ORDER BY name", inv.community_id);
+  return c.json({ tournament: t?.name ?? null, playerName: p?.display_name ?? null, role: inv.role, discord: discordConfigured(c.env), games });
 });
 
-async function redeemInvite(db: D1Database, inv: InviteRow, userId: string) {
-  const upd = await db.prepare('UPDATE invitations SET uses = uses + 1 WHERE id = ? AND uses < max_uses AND revoked_at IS NULL').bind(inv.id).run();
-  if (!upd.meta.changes) throw new HttpError(400, 'invalid_invite', 'This invitation has just been used');
-  if (inv.tournament_id) {
-    const p = await first<{ id: string }>(db, 'SELECT id FROM players WHERE user_id = ?', userId);
-    const t = await first<TournamentRow>(db, 'SELECT * FROM tournaments WHERE id = ?', inv.tournament_id);
-    if (p && t) {
-      // An organiser's invitation counts as approval to join late, up to the cut-off. Past it, the
-      // account is still created and an organiser can add the player by hand.
-      await addParticipant(db, inv.created_by, t, p.id, null).catch((e) => {
-        if (!(e instanceof HttpError)) throw e;
-      });
-    }
-  }
+/** Saves the games a new member chose at sign-up (unknown ids are dropped). */
+async function saveGames(db: D1Database, communityId: string, userId: string, games: string[] | null | undefined) {
+  if (!games) return;
+  const known = await all<{ id: string }>(db, "SELECT id FROM games WHERE community_id = ? AND status = 'active'", communityId);
+  await run(db, 'UPDATE players SET favourite_games = ? WHERE user_id = ?', JSON.stringify(known.map((g) => g.id).filter((id) => games.includes(id))), userId);
 }
 
-auth.post('/invite/redeem', async (c) => {
-  await rateLimit(c, 'invite-redeem', 10, 900);
-  const b = await body(c, z.object({ token: z.string().min(20).max(100), displayName: nameSchema, email: emailSchema, password: passwordSchema }));
-  const inv = await loadInvite(c.env.DB, b.token);
-  if (inv.email && inv.email !== b.email) throw new HttpError(400, 'email_mismatch', 'This invitation is for a different email address');
-  if (await first(c.env.DB, 'SELECT 1 FROM users WHERE email = ?', b.email)) throw new HttpError(409, 'exists', 'An account with that email already exists — sign in, then open the invitation link again to join.');
-  const userId = newId('u_');
-  const stmts = [
-    c.env.DB.prepare('INSERT INTO users (id, community_id, role, email, password_hash) VALUES (?,?,?,?,?)').bind(userId, inv.community_id, inv.role === 'owner' ? 'admin' : inv.role, b.email, await hashPassword(b.password)),
-    c.env.DB.prepare('INSERT INTO notification_preferences (user_id) VALUES (?)').bind(userId),
-  ];
-  if (inv.player_id) stmts.push(c.env.DB.prepare('UPDATE players SET user_id = ?, display_name = COALESCE(NULLIF(?, \'\'), display_name) WHERE id = ? AND user_id IS NULL').bind(userId, b.displayName, inv.player_id));
-  else stmts.push(c.env.DB.prepare('INSERT INTO players (id, community_id, user_id, display_name) VALUES (?,?,?,?)').bind(newId('p_'), inv.community_id, userId, b.displayName));
-  await c.env.DB.batch(stmts);
-  await redeemInvite(c.env.DB, inv, userId);
-  await audit(c.env.DB, inv.community_id, userId, 'invite.redeem', 'invitation', inv.id);
-  await createSession(c, userId);
-  return c.json({ ok: true });
-});
+interface InviteEntry {
+  /** Where to send them (null when there is nothing they can see yet). */
+  slug: string | null;
+  joined: string | null;
+  problem: string | null;
+}
+
+/**
+ * Uses up one place on an invitation and, if it names a tournament, enters the player.
+ * The account stands even if the tournament refuses them, so the reason is returned for
+ * the caller to show: a refusal must never be silent.
+ */
+async function redeemInvite(db: D1Database, inv: InviteRow, userId: string): Promise<InviteEntry> {
+  const upd = await db.prepare('UPDATE invitations SET uses = uses + 1 WHERE id = ? AND (max_uses = 0 OR uses < max_uses) AND revoked_at IS NULL').bind(inv.id).run();
+  if (!upd.meta.changes) throw new HttpError(400, 'invalid_invite', 'This invitation has just been used up. Ask the organiser for a new link.');
+  if (!inv.tournament_id) return { slug: null, joined: null, problem: null };
+  const p = await first<{ id: string; role: string }>(db, 'SELECT p.id, u.role FROM players p JOIN users u ON u.id = p.user_id WHERE u.id = ?', userId);
+  const t = await first<TournamentRow>(db, 'SELECT * FROM tournaments WHERE id = ? AND deleted_at IS NULL', inv.tournament_id);
+  if (!t) return { slug: null, joined: null, problem: 'The tournament this link was for no longer exists.' };
+  const slug = t.status === 'draft' ? null : t.slug; // drafts aren't visible to players yet
+  if (!p) return { slug, joined: null, problem: `You're not in ${t.name}: your account has no player profile. Ask the organiser to add you.` };
+  if (p.role === 'spectator') return { slug, joined: null, problem: `You're not in ${t.name}: spectators can't compete. Ask the organiser to make you a player.` };
+  // An organiser's invitation counts as approval to join late, up to the cut-off.
+  try {
+    await addParticipant(db, inv.created_by, t, p.id, null);
+  } catch (e) {
+    if (!(e instanceof HttpError)) throw e;
+    return { slug, joined: null, problem: `You're not in ${t.name} yet: ${e.message}` };
+  }
+  return { slug, joined: t.name, problem: null };
+}
+
+/** A member (rather than a newcomer) uses an invitation. */
+async function memberUsesInvite(db: D1Database, inv: InviteRow, userId: string): Promise<InviteEntry> {
+  if (inv.player_id) throw new HttpError(409, 'already_member', 'You already have an account. This link is for a new member, so it has not been used.');
+  if (!inv.tournament_id) return { slug: null, joined: null, problem: null };
+  const entry = await redeemInvite(db, inv, userId);
+  // Nothing was gained, so don't use up a place on the link.
+  if (entry.problem) await run(db, 'UPDATE invitations SET uses = MAX(0, uses - 1) WHERE id = ?', inv.id);
+  await audit(db, inv.community_id, userId, 'invite.accept', 'invitation', inv.id, undefined, entry);
+  return entry;
+}
 
 /** An existing member uses an invitation (e.g. a tournament invite) without creating another account. */
 auth.post('/invite/accept', async (c) => {
@@ -234,27 +215,37 @@ auth.post('/invite/accept', async (c) => {
   const b = await body(c, z.object({ token: z.string().min(20).max(100) }));
   const inv = await loadInvite(c.env.DB, b.token);
   if (inv.community_id !== u.communityId) throw new HttpError(400, 'invalid_invite', 'Invitation is for another community');
-  await redeemInvite(c.env.DB, inv, u.id);
-  return c.json({ ok: true });
+  return c.json({ ok: true, ...(await memberUsesInvite(c.env.DB, inv, u.id)) });
 });
 
 // ---- Discord OAuth2 ----
 const STATE_COOKIE = 'oauth_state';
 
 auth.get('/discord/start', async (c) => {
-  if (!discordConfigured(c.env)) throw new HttpError(400, 'not_configured', 'Discord sign-in is not configured');
-  await rateLimit(c, 'discord-start', 30, 900);
+  // This is a page navigation, so problems must land on a page rather than as raw JSON.
+  if (!discordConfigured(c.env)) return c.redirect(`/login?error=${encodeURIComponent('Discord sign-in is not set up on this site yet')}`);
+  try {
+    await rateLimit(c, 'discord-start', 60, 900);
+  } catch {
+    return c.redirect(`/login?error=${encodeURIComponent('Too many sign-in attempts. Wait a few minutes and try again.')}`);
+  }
   const mode = c.req.query('mode') === 'link' ? 'link' : 'login';
   const invite = c.req.query('invite') ?? null;
+  const gamesQ = c.req.query('games');
+  const games = gamesQ === undefined ? null : gamesQ.split(',').filter(Boolean).slice(0, 50);
+  // Only ever return to a page on this site.
+  const nextQ = c.req.query('next') ?? '';
+  const next = /^\/(?![/\\])/.test(nextQ) ? nextQ.slice(0, 300) : null;
   const u = c.get('user');
-  if (mode === 'link' && !u) throw new HttpError(401, 'unauthenticated', 'Sign in before linking Discord');
+  if (mode === 'link' && !u) return c.redirect(`/login?next=/profile&error=${encodeURIComponent('Sign in before linking Discord')}`);
   const nonce = randomToken(16);
-  const state = await issueToken(c.env.DB, 'oauth', { userId: u?.id ?? null, extra: { mode, invite, nonce } }, 10);
+  const state = await issueToken(c.env.DB, 'oauth', { userId: u?.id ?? null, extra: { mode, invite, nonce, games, next } }, 10);
   setCookie(c, STATE_COOKIE, nonce, { httpOnly: true, secure: c.env.ENVIRONMENT !== 'development', sameSite: 'Lax', path: '/api/auth/discord', maxAge: 600 });
-  const url = new URL('https://discord.com/oauth2/authorize');
+  const url = new URL(discordUrl(c.env, 'https://discord.com/oauth2/authorize'));
   url.searchParams.set('client_id', c.env.DISCORD_CLIENT_ID!);
   url.searchParams.set('response_type', 'code');
-  url.searchParams.set('scope', 'identify email');
+  // Email is only read (never stored) to stop a password member from making a second account by accident.
+  url.searchParams.set('scope', (await hasLegacyMembers(c.env.DB)) ? 'identify email' : 'identify');
   url.searchParams.set('redirect_uri', `${c.env.APP_URL}/api/auth/discord/callback`);
   url.searchParams.set('state', state);
   url.searchParams.set('prompt', 'none');
@@ -262,72 +253,86 @@ auth.get('/discord/start', async (c) => {
 });
 
 auth.get('/discord/callback', async (c) => {
-  const fail = (msg: string) => c.redirect(`/login?error=${encodeURIComponent(msg)}`);
+  // Someone already signed in never sees the login page, so show them the problem on their profile.
+  const fail = (msg: string) => c.redirect(`${c.get('user') ? '/profile?problem=' : '/login?error='}${encodeURIComponent(msg)}`);
   try {
     const code = c.req.query('code');
     const state = c.req.query('state');
     if (!code || !state) return fail('Discord sign-in was cancelled');
     const t = await consumeToken(c.env.DB, state, 'oauth');
-    const data = parseJson<{ mode: string; invite: string | null; nonce: string }>(t.data, { mode: 'login', invite: null, nonce: '' });
+    const data = parseJson<{ mode: string; invite: string | null; nonce: string; games?: string[] | null; next?: string | null }>(t.data, { mode: 'login', invite: null, nonce: '' });
     const cookieNonce = getCookie(c, STATE_COOKIE);
     deleteCookie(c, STATE_COOKIE, { path: '/api/auth/discord' });
     if (!cookieNonce || !timingSafeEqual(cookieNonce, data.nonce)) return fail('Sign-in session mismatch — please try again');
-    const tokRes = await fetch('https://discord.com/api/oauth2/token', {
+    const tokRes = await fetch(discordUrl(c.env, 'https://discord.com/api/oauth2/token'), {
       method: 'POST',
       headers: { 'content-type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({ client_id: c.env.DISCORD_CLIENT_ID!, client_secret: c.env.DISCORD_CLIENT_SECRET!, grant_type: 'authorization_code', code, redirect_uri: `${c.env.APP_URL}/api/auth/discord/callback` }),
     });
     if (!tokRes.ok) return fail('Discord did not accept the sign-in');
     const tok = (await tokRes.json()) as { access_token: string };
-    const meRes = await fetch('https://discord.com/api/users/@me', { headers: { authorization: `Bearer ${tok.access_token}` } });
+    const meRes = await fetch(discordUrl(c.env, 'https://discord.com/api/users/@me'), { headers: { authorization: `Bearer ${tok.access_token}` } });
     if (!meRes.ok) return fail('Could not read your Discord profile');
     const me = (await meRes.json()) as { id: string; username: string; global_name?: string; email?: string; verified?: boolean; avatar?: string };
     const avatar = me.avatar ? `https://cdn.discordapp.com/avatars/${me.id}/${me.avatar}.png?size=256` : null;
-    const existing = await first<{ user_id: string }>(c.env.DB, "SELECT user_id FROM auth_identities WHERE provider = 'discord' AND provider_user_id = ?", me.id);
+    const existing = await first<{ user_id: string; status: string }>(c.env.DB, "SELECT ai.user_id, u.status FROM auth_identities ai JOIN users u ON u.id = ai.user_id WHERE ai.provider = 'discord' AND ai.provider_user_id = ?", me.id);
+    const email = me.email && me.verified ? me.email.toLowerCase() : null;
     const current = c.get('user');
     if (data.mode === 'link') {
       // Proof of control of both identities: active session (bound to the state) + Discord OAuth.
       if (!current || current.id !== t.user_id) return fail('Please sign in again before linking');
       if (existing && existing.user_id !== current.id) return fail('That Discord account is linked to another member');
       if (!existing)
-        await run(c.env.DB, 'INSERT INTO auth_identities (id,user_id,provider,provider_user_id,provider_username,provider_email,provider_email_verified,avatar_url) VALUES (?,?,?,?,?,?,?,?)', newId('ai_'), current.id, 'discord', me.id, me.global_name ?? me.username, me.email ?? null, me.verified ? 1 : 0, avatar);
-      // A Discord-verified email can populate a missing email (never overwrites, never merges accounts).
-      if (me.email && me.verified) {
-        const clash = await first(c.env.DB, 'SELECT 1 FROM users WHERE email = ? AND id != ?', me.email.toLowerCase(), current.id);
-        if (!clash) await run(c.env.DB, 'UPDATE users SET email = COALESCE(email, ?), email_verified_at = CASE WHEN email IS NULL OR email = ? THEN ? ELSE email_verified_at END WHERE id = ?', me.email.toLowerCase(), me.email.toLowerCase(), nowIso(), current.id);
-      }
+        await run(c.env.DB, 'INSERT INTO auth_identities (id,user_id,provider,provider_user_id,provider_username,provider_email,provider_email_verified,avatar_url) VALUES (?,?,?,?,?,?,?,?)', newId('ai_'), current.id, 'discord', me.id, me.global_name ?? me.username, null, 0, avatar);
       await autoImportDiscordAvatar(c.env, current.id);
       return c.redirect('/profile?linked=discord');
     }
     if (existing) {
+      if (existing.status !== 'active') return fail(SUSPENDED);
       // Keep the stored Discord avatar link current, and fill a missing site avatar from it.
       await run(c.env.DB, "UPDATE auth_identities SET avatar_url = ?, provider_username = ? WHERE provider = 'discord' AND provider_user_id = ?", avatar, me.global_name ?? me.username, me.id);
       await autoImportDiscordAvatar(c.env, existing.user_id);
       await createSession(c, existing.user_id);
-      return c.redirect('/dashboard');
+      if (data.invite) {
+        // A member opened an invitation while signed out: use it, rather than dropping it.
+        const entry = await loadInvite(c.env.DB, data.invite)
+          .then((inv) => memberUsesInvite(c.env.DB, inv, existing.user_id))
+          .catch((e) => {
+            if (!(e instanceof HttpError)) throw e;
+            return { slug: null, joined: null, problem: e.message };
+          });
+        if (entry.problem) return c.redirect(`/dashboard?problem=${encodeURIComponent(entry.problem)}`);
+        if (entry.slug) return c.redirect(`/t/${entry.slug}`);
+        if (entry.joined) return c.redirect(`/dashboard?joined=${encodeURIComponent(entry.joined)}`);
+      }
+      return c.redirect(data.next ?? '/dashboard');
     }
     if (data.invite) {
       const inv = await loadInvite(c.env.DB, data.invite);
-      const email = me.email && me.verified ? me.email.toLowerCase() : null;
-      if (inv.email && inv.email !== email) return fail('This invitation is for a different email address');
-      const emailFree = email ? !(await first(c.env.DB, 'SELECT 1 FROM users WHERE email = ?', email)) : false;
+      // A member who signs in with a password would otherwise end up with two accounts.
+      if (email && (await first(c.env.DB, "SELECT 1 FROM users WHERE email = ? AND status != 'deleted'", email)))
+        return fail('You already have an account here. Sign in below with your password, then press Link Discord. After that, Discord signs you in.');
+      if (inv.player_id && !(await first(c.env.DB, 'SELECT 1 FROM players WHERE id = ? AND user_id IS NULL', inv.player_id))) return fail(CLAIMED);
       const userId = newId('u_');
       const stmts = [
-        c.env.DB.prepare('INSERT INTO users (id, community_id, role, email, email_verified_at) VALUES (?,?,?,?,?)').bind(userId, inv.community_id, inv.role === 'owner' ? 'admin' : inv.role, emailFree ? email : null, emailFree ? nowIso() : null),
-        c.env.DB.prepare('INSERT INTO auth_identities (id,user_id,provider,provider_user_id,provider_username,provider_email,provider_email_verified,avatar_url) VALUES (?,?,?,?,?,?,?,?)').bind(newId('ai_'), userId, 'discord', me.id, me.global_name ?? me.username, me.email ?? null, me.verified ? 1 : 0, avatar),
+        c.env.DB.prepare('INSERT INTO users (id, community_id, role) VALUES (?,?,?)').bind(userId, inv.community_id, inv.role === 'owner' ? 'admin' : inv.role),
+        c.env.DB.prepare('INSERT INTO auth_identities (id,user_id,provider,provider_user_id,provider_username,provider_email,provider_email_verified,avatar_url) VALUES (?,?,?,?,?,?,?,?)').bind(newId('ai_'), userId, 'discord', me.id, me.global_name ?? me.username, null, 0, avatar),
         c.env.DB.prepare('INSERT INTO notification_preferences (user_id) VALUES (?)').bind(userId),
       ];
       if (inv.player_id) stmts.push(c.env.DB.prepare('UPDATE players SET user_id = ? WHERE id = ? AND user_id IS NULL').bind(userId, inv.player_id));
       else stmts.push(c.env.DB.prepare('INSERT INTO players (id, community_id, user_id, display_name) VALUES (?,?,?,?)').bind(newId('p_'), inv.community_id, userId, (me.global_name ?? me.username).slice(0, 40)));
       await c.env.DB.batch(stmts);
-      await redeemInvite(c.env.DB, inv, userId);
+      await saveGames(c.env.DB, inv.community_id, userId, data.games);
+      const entry = await redeemInvite(c.env.DB, inv, userId);
+      await audit(c.env.DB, inv.community_id, userId, 'invite.redeem', 'invitation', inv.id, undefined, entry);
       await autoImportDiscordAvatar(c.env, userId);
       await createSession(c, userId);
-      return c.redirect('/profile?welcome=1');
+      return c.redirect(`/profile?welcome=1${entry.problem ? `&problem=${encodeURIComponent(entry.problem)}` : ''}${entry.joined ? `&joined=${encodeURIComponent(entry.joined)}` : ''}`);
     }
-    return fail('No account is linked to that Discord user. Ask for an invitation, or sign in and link Discord from your profile.');
+    return fail('That Discord account is not a member yet. New here? Open the invitation link the organiser sent you. Already a member with a password? Sign in with it below, then press Link Discord.');
   } catch (e) {
-    return fail(e instanceof HttpError ? e.message : 'Discord sign-in failed');
+    if (!(e instanceof HttpError)) logError('discord callback', e);
+    return fail(e instanceof HttpError ? e.message : 'Discord sign-in failed on our side. Please try again.');
   }
 });
 

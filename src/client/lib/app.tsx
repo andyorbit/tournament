@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
-import { api, useApi } from './api';
+import { api, ApiError, useApi } from './api';
 import type { MeResponse, TournamentSummary } from './types';
 import { applyTheme, mergeTheme } from './theme';
 import { setUserTz } from './format';
@@ -21,6 +21,9 @@ interface AppCtx {
   me: MeResponse | null;
   site: Site | null;
   reloadMe: () => Promise<void>;
+  /** Why the site could not start (shown instead of endless loading). */
+  bootError: ApiError | null;
+  retryBoot: () => void;
   reloadSite: () => Promise<void>;
   tournaments: TournamentSummary[];
   reloadTournaments: () => void;
@@ -53,10 +56,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const reloadSite = useCallback(async () => {
     setSite(await api<Site>('/api/site'));
   }, []);
-  useEffect(() => {
-    void reloadMe();
-    void reloadSite();
+  const [bootError, setBootError] = useState<ApiError | null>(null);
+  const retryBoot = useCallback(() => {
+    setBootError(null);
+    Promise.all([reloadMe(), reloadSite()]).catch((e) => setBootError(e as ApiError));
   }, [reloadMe, reloadSite]);
+  useEffect(retryBoot, [retryBoot]);
 
   useEffect(() => {
     if (site) applyTheme(mergeTheme(site.theme, override));
@@ -77,14 +82,32 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const toast = useCallback((text: string, kind: 'info' | 'error' = 'info') => {
     const id = Date.now() + Math.random();
     setToasts((t) => [...t, { id, text, kind }]);
-    setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), kind === 'error' ? 7000 : 4000);
+    setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), Math.max(kind === 'error' ? 7000 : 4000, text.length * 70)); // long messages stay long enough to read
   }, []);
+
+  // Safety net: a failed action whose button has no error handling of its own still tells the user.
+  useEffect(() => {
+    const on = (e: PromiseRejectionEvent) => {
+      const r = e.reason as Error | undefined;
+      if (!r || r.name === 'AbortError') return;
+      if (r instanceof ApiError) toast(r.message, 'error');
+      else if (r instanceof Error) toast(`That didn't work: ${r.message}`, 'error');
+    };
+    addEventListener('unhandledrejection', on);
+    return () => removeEventListener('unhandledrejection', on);
+  }, [toast]);
+  const listError = tList.error?.message;
+  useEffect(() => {
+    if (listError) toast(`The tournament list could not be loaded: ${listError}`, 'error');
+  }, [listError, toast]);
 
   const value = useMemo<AppCtx>(
     () => ({
       me,
       site,
       reloadMe,
+      bootError,
+      retryBoot,
       reloadSite,
       tournaments,
       reloadTournaments: tList.reload,
@@ -95,7 +118,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setThemeOverride,
     }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [me, site, tournaments, currentSlug, toast],
+    [me, site, bootError, tournaments, currentSlug, toast],
   );
   return (
     <Ctx.Provider value={value}>

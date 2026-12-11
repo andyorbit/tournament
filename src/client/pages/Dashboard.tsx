@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Link, Navigate } from 'react-router-dom';
+import { Link, Navigate, useSearchParams } from 'react-router-dom';
 import { api, mediaUrl, useApi } from '../lib/api';
 import { useApp } from '../lib/app';
 import { artUrl } from '../lib/theme';
@@ -46,11 +46,13 @@ interface Dash {
   tournaments: { id: string; slug: string; name: string; position: number | null; of: number | null; points: number | null; form: ('W' | 'D' | 'L')[]; qualifies: boolean | null; progress: { done: number; all: number } }[];
   activity: never[];
   unread: number;
+  invites: { id: string; slug: string; name: string; game: string }[];
   screenshots: { id: string; match_id: string; alt_text: string | null; variants: Record<string, unknown> }[];
 }
 
 export default function Dashboard() {
   const { me, site } = useApp();
+  const [params] = useSearchParams();
   const q = useApi<Dash>(me?.user ? '/api/me/dashboard' : null, { poll: 30000 });
   if (!me?.user) return <Navigate to="/login?next=/dashboard" replace />;
   if (q.loading) return <Loading />;
@@ -69,6 +71,18 @@ export default function Dashboard() {
           </Link>
         )}
       </div>
+      {params.get('problem') && <div className="notice bad" role="alert">{params.get('problem')}</div>}
+      {params.get('joined') && <div className="notice" role="status">You're entered in {params.get('joined')}. It appears here once the organiser opens it.</div>}
+      {d.invites.map((i) => (
+        <div key={i.id} className="notice row between">
+          <span>
+            You're invited to <strong>{i.name}</strong> ({i.game}).
+          </span>
+          <Link className="btn sm primary" to={`/t/${i.slug}`}>
+            Accept or decline
+          </Link>
+        </div>
+      ))}
       {d.next ? <NextMatch m={d.next} onChanged={q.reload} heroArt={artUrl(site?.theme.heroArt)} /> : <Empty title="No matches waiting for you" icon="swords">Nothing to play right now. <Link to="/tournaments">Browse tournaments</Link></Empty>}
       <div className="grid grid-main">
         <div className="stack">

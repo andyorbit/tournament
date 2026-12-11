@@ -14,6 +14,7 @@ import type { TournamentDetail } from '../../lib/types';
 import { FixtureCalendar } from '../Tournament';
 import { ThemeEditor } from './AdminBranding';
 import { DiscordPostPanel } from './DiscordPost';
+import { ChannelNote, InvitePanel, InvitePicker, inviteSummary, type InviteOptions, type InviteResult } from '../../components/InvitePlayers';
 
 interface GameFull {
   id: string;
@@ -106,6 +107,11 @@ export function TournamentWizard() {
   const [picker, setPicker] = useState(false);
   const [preview, setPreview] = useState<{ ok: boolean; errors?: string[]; warnings?: string[]; basedOn?: number; league?: number; playoff?: number; total?: number; games?: { min: number; max: number }; estimatedHours?: number } | null>(null);
   const [busy, setBusy] = useState(false);
+  // Registered players to invite (they opt in) when registration opens.
+  const [invitees, setInvitees] = useState<string[]>([]);
+  const inviteQ = useApi<InviteOptions>(gameId ? `/api/tournaments/invite-options?game=${gameId}` : null);
+  const entered = config.teamSize > 1 ? pairs.flatMap((x) => [x.a, x.b]) : picked.map((x) => x.playerId);
+  const toInvite = invitees.filter((id) => !entered.includes(id));
   const [draft, setDraft] = useState(() => localStorage.getItem('wizard-draft'));
 
   useEffect(() => {
@@ -125,13 +131,24 @@ export function TournamentWizard() {
   }, [step, config, picked.length, pairs.length]);
 
   const create = async (status: 'draft' | 'registration_open' | 'active') => {
+    if (toInvite.length && status !== 'registration_open' && !window.confirm(`The ${toInvite.length} invitation${toInvite.length === 1 ? '' : 's'} you selected won't be sent: players can only accept while registration is open. Continue without inviting them?`)) return;
     setBusy(true);
     try {
       const r = await api<{ tournament: { id: string; slug: string } }>('/api/tournaments', { body: { gameId, name, description: desc || null, config, participants: config.teamSize > 1 ? [] : picked.map((p) => ({ playerId: p.playerId, factionId: p.factionId || null })), teams: config.teamSize > 1 ? pairs.map((x) => ({ a: x.a, b: x.b, name: x.name.trim() || null })) : undefined, startsAt: startsAt ? new Date(startsAt).toISOString() : null, status, generate: status === 'active' } });
-      if (heroArt !== 'art:battlefield') await put(`/api/tournaments/${r.tournament.id}`, { theme: { heroArt } });
+      // The tournament now exists, so a problem from here on is reported without blocking.
+      if (heroArt !== 'art:battlefield') await put(`/api/tournaments/${r.tournament.id}`, { theme: { heroArt } }).catch((e) => toast(`Artwork not saved: ${(e as Error).message}`, 'error'));
+      if (status === 'registration_open' && toInvite.length) {
+        try {
+          const useDiscord = !!inviteQ.data?.channel;
+          const sent = await api<InviteResult>(`/api/tournaments/${r.tournament.id}/invitations`, { body: { playerIds: toInvite, discord: useDiscord } });
+          toast(inviteSummary(sent, useDiscord), sent.discord.error ? 'error' : 'info');
+        } catch (e) {
+          toast(`Registration is open, but the invitations were not sent: ${(e as Error).message} Send them from the Participants tab.`, 'error');
+        }
+      }
       localStorage.removeItem('wizard-draft');
       reloadTournaments();
-      toast(status === 'active' ? 'Tournament launched — fixtures generated' : status === 'registration_open' ? 'Registration open — create invitation links that join this tournament' : 'Draft saved');
+      toast(status === 'active' ? 'Tournament launched — fixtures generated' : status === 'registration_open' ? 'Registration open' : 'Draft saved');
       nav(`/admin/tournaments/${r.tournament.id}`);
     } catch (e) {
       toast((e as Error).message, 'error');
@@ -490,13 +507,27 @@ export function TournamentWizard() {
               </div>
               </>
             )}
+            <section className="plate tight stack-sm">
+              <h3 style={{ margin: 0 }}>Invite registered players</h3>
+              <p className="small muted" style={{ margin: 0 }}>They get an invitation when you press Open registration, and choose whether to accept.</p>
+              {inviteQ.data ? (
+                <>
+                  <InvitePicker options={inviteQ.data} selected={toInvite} onChange={setInvitees} exclude={entered} />
+                  {toInvite.length > 0 && <ChannelNote channel={inviteQ.data.channel} />}
+                </>
+              ) : inviteQ.error ? (
+                <ErrorState error={inviteQ.error} retry={inviteQ.reload} />
+              ) : (
+                <Loading />
+              )}
+            </section>
             <p className="small muted">You can simulate this tournament with fake results first: create it, then use “Copy into sandbox” on its admin page.</p>
             <div className="row">
               <button className="btn" disabled={busy} onClick={() => create('draft')}>
                 Save as draft
               </button>
               <button className="btn" disabled={busy || !preview?.ok} onClick={() => create('registration_open')}>
-                Open registration
+                {toInvite.length ? `Open registration & send ${toInvite.length} invitation${toInvite.length === 1 ? '' : 's'}` : 'Open registration'}
               </button>
               <button className="btn primary lg" disabled={busy || !preview?.ok || !!preview?.warnings?.length} onClick={() => create('active')}>
                 Launch & generate fixtures
@@ -557,6 +588,7 @@ export function TournamentManage() {
       </div>
       {tab === 0 && <Control d={d} reload={q.reload} />}
       {tab === 1 && <Participants d={d} reload={q.reload} />}
+      {tab === 1 && !d.tournament.isSandbox && <InvitePanel d={d} onDone={q.reload} />}
       {tab === 2 && <RulesTab d={d} reload={q.reload} />}
       {tab === 3 && <FixturesTab d={d} reload={q.reload} />}
       {tab === 4 && <StandingsTools d={d} reload={q.reload} />}
@@ -573,7 +605,9 @@ function useAction() {
   const { toast } = useApp();
   return async (fn: () => Promise<unknown>, ok: string) => {
     try {
-      await fn();
+      const r = (await fn()) as { ok?: boolean; errors?: string[] } | null;
+      // Some actions apply what they can and report the rest.
+      if (r && typeof r === 'object' && r.ok === false) throw new Error(r.errors?.length ? `Not everything was applied: ${[...new Set(r.errors)].join('; ')}` : 'That could not be completed');
       toast(ok);
       return true;
     } catch (e) {
@@ -829,7 +863,7 @@ function Participants({ d, reload }: TabProps) {
                   <button
                     className="btn sm ghost"
                     onClick={async () => {
-                      if (!window.confirm(`Split ${p.display_name}? Their unplayed fixtures are removed. Teams that have played must be withdrawn instead.`)) return;
+                      if (!window.confirm(`Split ${p.display_name}? Both players stay in the tournament, waiting for a partner. Their unplayed fixtures are removed. Teams that have played must be withdrawn instead.`)) return;
                       try {
                         await api(`/api/tournaments/${d.tournament.id}/teams/${p.id}`, { method: 'DELETE' });
                         toast('Team split');

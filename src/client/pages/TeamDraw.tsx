@@ -66,7 +66,8 @@ export default function TeamDraw() {
     if (!window.confirm(draw ? 'Re-draw all teams? Every team is broken up and paired again at random, and the fixtures are rebuilt. Everyone watching this page sees the new draw.' : 'Start the team draw? Everyone watching this page sees it live.')) return;
     setBusy(true);
     try {
-      await api(`/api/tournaments/${d.tournament.id}/draw`, { body: {} });
+      const r = await api<{ fixturesProblem: string | null }>(`/api/tournaments/${d.tournament.id}/draw`, { body: {} });
+      if (r.fixturesProblem) toast(r.fixturesProblem, 'error');
       await q.reload();
       reload();
     } catch (e) {

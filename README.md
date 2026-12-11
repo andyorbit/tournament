@@ -34,7 +34,7 @@ npm run db:migrate:local                    # create the local D1 database
 npx wrangler dev --var ENVIRONMENT:development --var APP_URL:http://localhost:8787
 ```
 
-Open http://localhost:8787. In development, emails are printed to the console instead of being sent.
+Open http://localhost:8787.
 
 **Load demonstration data** (development only — the endpoint refuses to run elsewhere):
 
@@ -70,7 +70,7 @@ Staging uses separate resources (`tournament-db-staging`, `tournament-media-stag
 
 ### Custom domain
 
-Add a custom domain to the Worker in the Cloudflare dashboard (Workers → tournament → Settings → Domains & Routes), then change `APP_URL` in `wrangler.jsonc` (used for email links, OAuth callbacks and calendar feeds) and push. Don't use a hostname that already has DNS records you need.
+Add a custom domain to the Worker in the Cloudflare dashboard (Workers → tournament → Settings → Domains & Routes), then change `APP_URL` in `wrangler.jsonc` (used for OAuth callbacks, Discord links and calendar feeds) and push. Don't use a hostname that already has DNS records you need.
 
 ## Configuring integrations
 
@@ -80,23 +80,12 @@ Everything below is optional; the site is fully usable with none of it. Unconfig
 
 - **Webhooks (announcements, results, reminders with @mentions):** no secrets needed. In Discord: channel settings → Integrations → Webhooks → New → copy URL. Paste it in Administration → Tournaments → *your tournament* → Discord, and press **Send test**.
 - **Voice rooms:** paste each voice channel's link next to Match Room 1/2/3 on the same tab.
-- **Discord sign-in & account linking:** create an application at https://discord.com/developers/applications → OAuth2 → add redirect `https://tournament.andyorbit.workers.dev/api/auth/discord/callback`, then:
+- **Discord sign-in, sign-up & account linking (required: members can only join with Discord):** create an application at https://discord.com/developers/applications → OAuth2 → add redirect `https://tournament.andyorbit.workers.dev/api/auth/discord/callback`, then:
   ```bash
   npx wrangler secret put DISCORD_CLIENT_ID
   npx wrangler secret put DISCORD_CLIENT_SECRET
   ```
 - **Bot slash commands** (`/standings`, `/ready` …): not implemented yet (see STATUS).
-
-### Email
-
-Uses Cloudflare Email Sending through a `send_email` binding named `EMAIL`. You need a domain on Cloudflare with Email Sending enabled. Then add to `wrangler.jsonc`:
-
-```jsonc
-"send_email": [{ "name": "EMAIL" }],
-"vars": { "EMAIL_FROM": "tournament@yourdomain.example", ... }
-```
-
-Check Cloudflare's current Email Sending docs and plan limits. On restricted plans Cloudflare may only deliver to addresses verified on your Cloudflare account; that is separate from the site's own email verification, and the site never bypasses it. Delivery errors appear in Administration → Notifications → Delivery history. Without email, use password or Discord sign-in.
 
 ### Web Push
 

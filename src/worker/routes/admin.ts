@@ -2,6 +2,7 @@ import { Hono } from 'hono';
 import { z } from 'zod';
 import type { AppEnv } from '../env';
 import { HttpError, ROLE_RANK, all, body, first, newId, nowIso, requireRole, run } from '../lib/util';
+import { inviteExpiry } from '../../shared/invites';
 import { randomToken, sha256Hex } from '../lib/crypto';
 import { audit } from '../lib/audit';
 import { healthIssues } from '../services/tournament';
@@ -22,7 +23,6 @@ admin.get('/overview', async (c) => {
     u.communityId,
   );
   const integrations = {
-    email: c.env.EMAIL && c.env.EMAIL_FROM ? 'configured' : c.env.ENVIRONMENT === 'development' ? 'dev console' : 'not configured',
     discordLogin: c.env.DISCORD_CLIENT_ID && c.env.DISCORD_CLIENT_SECRET ? 'configured' : 'not configured',
     discordWebhooks: (await first<{ n: number }>(c.env.DB, "SELECT COUNT(*) n FROM tournaments WHERE community_id = ? AND discord LIKE '%webhooks%'", u.communityId))?.n ? 'configured on some tournaments' : 'not configured',
     discordBot: c.env.DISCORD_BOT_TOKEN ? 'token present (bot commands not implemented)' : 'not configured',
@@ -38,13 +38,13 @@ admin.get('/users', async (c) => {
   const u = requireRole(c, 'admin');
   const rows = await all(
     c.env.DB,
-    `SELECT us.id, us.role, us.email, us.email_verified_at, us.status, us.created_at, p.id player_id, p.display_name,
+    `SELECT us.id, us.role, us.password_hash IS NOT NULL has_password, us.status, us.created_at, p.id player_id, p.display_name,
             (SELECT MAX(last_seen_at) FROM sessions s WHERE s.user_id = us.id) last_seen,
             (SELECT GROUP_CONCAT(provider) FROM auth_identities ai WHERE ai.user_id = us.id) providers
        FROM users us LEFT JOIN players p ON p.user_id = us.id WHERE us.community_id = ? AND us.status != 'deleted' ORDER BY us.created_at`,
     u.communityId,
   );
-  const unclaimed = await all(c.env.DB, 'SELECT id, display_name, created_at, is_demo FROM players WHERE community_id = ? AND user_id IS NULL AND anonymised = 0 ORDER BY display_name', u.communityId);
+  const unclaimed = await all(c.env.DB, 'SELECT id, display_name, created_at, is_demo FROM players WHERE community_id = ? AND user_id IS NULL AND team_id IS NULL AND anonymised = 0 ORDER BY display_name', u.communityId);
   return c.json({ users: rows, unclaimed });
 });
 
@@ -70,7 +70,7 @@ admin.get('/invitations', async (c) => {
   const u = requireRole(c, 'admin');
   const rows = await all(
     c.env.DB,
-    `SELECT i.id, i.email, i.role, i.tournament_id, t.name tournament, i.player_id, p.display_name player, i.expires_at, i.max_uses, i.uses, i.revoked_at, i.created_at
+    `SELECT i.id, i.role, i.tournament_id, t.name tournament, i.player_id, p.display_name player, i.expires_at, i.max_uses, i.uses, i.revoked_at, i.created_at
        FROM invitations i LEFT JOIN tournaments t ON t.id = i.tournament_id LEFT JOIN players p ON p.id = i.player_id WHERE i.community_id = ? ORDER BY i.created_at DESC LIMIT 100`,
     u.communityId,
   );
@@ -79,16 +79,19 @@ admin.get('/invitations', async (c) => {
 
 admin.post('/invitations', async (c) => {
   const u = requireRole(c, 'admin');
-  const b = await body(c, z.object({ email: z.string().email().toLowerCase().nullish(), role: z.enum(['admin', 'moderator', 'player', 'spectator']).default('player'), tournamentId: z.string().max(40).nullish(), playerId: z.string().max(40).nullish(), days: z.number().int().min(1).max(60).default(14), maxUses: z.number().int().min(1).max(50).default(1) }));
+  const b = await body(c, z.object({ role: z.enum(['admin', 'moderator', 'player', 'spectator']).default('player'), tournamentId: z.string().max(40).nullish(), playerId: z.string().max(40).nullish(), days: z.number().int().min(0).max(365).default(14), maxUses: z.number().int().min(0).max(500).default(1) })); // 0 = no limit
   if (b.role === 'admin' && u.role !== 'owner') throw new HttpError(403, 'forbidden', 'Only an owner can invite administrators');
+  if (['admin', 'moderator'].includes(b.role) && (b.days === 0 || b.maxUses === 0)) throw new HttpError(400, 'validation', 'Links that grant moderator or administrator access need an expiry and a number of uses.');
+  if (b.role === 'spectator' && b.tournamentId) throw new HttpError(400, 'validation', "Spectators can't join a tournament. Choose the Player role, or leave the tournament empty.");
+  if (b.playerId && b.maxUses !== 1) throw new HttpError(400, 'validation', 'A link that claims a player record can only be used once. Set Uses to 1.');
   if (b.playerId) {
-    const p = await first<{ user_id: string | null }>(c.env.DB, 'SELECT user_id FROM players WHERE id = ? AND community_id = ?', b.playerId, u.communityId);
+    const p = await first<{ user_id: string | null }>(c.env.DB, 'SELECT user_id FROM players WHERE id = ? AND community_id = ? AND team_id IS NULL', b.playerId, u.communityId);
     if (!p || p.user_id) throw new HttpError(400, 'validation', 'That player record is already claimed');
   }
   const token = randomToken(24);
   const id = newId('inv_');
-  await run(c.env.DB, 'INSERT INTO invitations (id, token_hash, community_id, email, role, tournament_id, player_id, created_by, expires_at, max_uses) VALUES (?,?,?,?,?,?,?,?,?,?)', id, await sha256Hex(token), u.communityId, b.email ?? null, b.role, b.tournamentId ?? null, b.playerId ?? null, u.id, new Date(Date.now() + b.days * 86400_000).toISOString(), b.maxUses);
-  await audit(c.env.DB, u.communityId, u.id, 'invite.create', 'invitation', id, undefined, { ...b, email: b.email ? '(restricted)' : null });
+  await run(c.env.DB, 'INSERT INTO invitations (id, token_hash, community_id, role, tournament_id, player_id, created_by, expires_at, max_uses) VALUES (?,?,?,?,?,?,?,?,?)', id, await sha256Hex(token), u.communityId, b.role, b.tournamentId ?? null, b.playerId ?? null, u.id, inviteExpiry(b.days), b.maxUses);
+  await audit(c.env.DB, u.communityId, u.id, 'invite.create', 'invitation', id, undefined, b);
   // The raw token is shown once; only its hash is stored.
   return c.json({ id, url: `${c.env.APP_URL}/invite/${token}` });
 });

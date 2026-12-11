@@ -44,14 +44,25 @@ function useSubmit() {
   return { busy, error, run };
 }
 
+function DiscordButton({ href, children, disabled }: { href: string; children: ReactNode; disabled?: boolean }) {
+  const style = { background: '#5865F2', color: '#fff', borderColor: '#5865F2' };
+  return disabled ? (
+    <button className="btn block lg" style={style} disabled>
+      {children}
+    </button>
+  ) : (
+    <a className="btn block lg" href={href} style={style}>
+      {children}
+    </a>
+  );
+}
+
 export function Login() {
   const { me, reloadMe, site } = useApp();
   const [params] = useSearchParams();
   const nav = useNavigate();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [mode, setMode] = useState<'password' | 'link'>('password');
-  const [sent, setSent] = useState<string | null>(null);
   const s = useSubmit();
   const next = params.get('next')?.startsWith('/') && !params.get('next')?.startsWith('//') ? params.get('next')! : '/dashboard';
   useEffect(() => {
@@ -60,57 +71,43 @@ export function Login() {
   const submit = (e: FormEvent) => {
     e.preventDefault();
     void s.run(async () => {
-      if (mode === 'password') {
-        await api('/api/auth/login', { body: { email, password } });
-        await reloadMe();
-      } else {
-        const r = await api<{ message: string }>('/api/auth/magic', { body: { email } });
-        setSent(r.message);
-      }
+      await api('/api/auth/login', { body: { email, password } });
+      await reloadMe();
     });
   };
+  const form = (
+    <form onSubmit={submit} style={{ marginTop: '0.75rem' }}>
+      <div className="field">
+        <label htmlFor="email">Email</label>
+        <input id="email" type="email" autoComplete="email" required value={email} onChange={(e) => setEmail(e.target.value)} />
+      </div>
+      <div className="field">
+        <label htmlFor="pw">Password</label>
+        <input id="pw" type="password" autoComplete="current-password" required value={password} onChange={(e) => setPassword(e.target.value)} />
+      </div>
+      {s.error && <div className="notice bad" role="alert" style={{ marginBottom: '1rem' }}>{s.error}</div>}
+      <button className="btn block" disabled={s.busy}>
+        {s.busy ? 'Signing in…' : 'Sign in with password'}
+      </button>
+    </form>
+  );
+  // Password sign-in disappears once every member has linked Discord. /login?password=1 still shows it.
+  const showForm = me?.providers.password || params.has('password');
   return (
     <AuthFrame title="Sign in" kicker={site?.community.name}>
-      {params.get('error') && <div className="notice bad" style={{ marginBottom: '1rem' }}>{params.get('error')}</div>}
-      {me?.providers.discord && (
+      {params.get('error') && <div className="notice bad" role="alert" style={{ marginBottom: '1rem' }}>{params.get('error')}</div>}
+      {me?.providers.discord ? (
         <>
-          <a className="btn block" href={`/api/auth/discord/start?mode=login`} style={{ background: '#5865F2', color: '#fff', borderColor: '#5865F2' }}>
-            Continue with Discord
-          </a>
-          <div className="center small muted" style={{ margin: '1rem 0' }}>
-            or
-          </div>
-        </>
-      )}
-      {me?.providers.email && (
-        <div className="segmented" style={{ marginBottom: '1rem', width: '100%' }} role="group" aria-label="Sign-in method">
-          <button type="button" style={{ flex: 1 }} aria-pressed={mode === 'password'} onClick={() => setMode('password')}>
-            Password
-          </button>
-          <button type="button" style={{ flex: 1 }} aria-pressed={mode === 'link'} onClick={() => setMode('link')}>
-            Email me a link
-          </button>
-        </div>
-      )}
-      {sent ? (
-        <div className="notice">{sent}</div>
-      ) : (
-        <form onSubmit={submit}>
-          <div className="field">
-            <label htmlFor="email">Email</label>
-            <input id="email" type="email" autoComplete="email" required value={email} onChange={(e) => setEmail(e.target.value)} />
-          </div>
-          {mode === 'password' && (
-            <div className="field">
-              <label htmlFor="pw">Password</label>
-              <input id="pw" type="password" autoComplete="current-password" required value={password} onChange={(e) => setPassword(e.target.value)} />
-            </div>
+          <DiscordButton href={`/api/auth/discord/start?mode=login&next=${encodeURIComponent(next)}`}>Continue with Discord</DiscordButton>
+          {showForm && (
+            <details style={{ marginTop: '1.25rem' }} open={!!params.get('error') || params.has('password')}>
+              <summary className="small">Haven't linked Discord yet? Use your password</summary>
+              {form}
+            </details>
           )}
-          {s.error && <div className="notice bad" role="alert" style={{ marginBottom: '1rem' }}>{s.error}</div>}
-          <button className="btn primary block lg" disabled={s.busy}>
-            {s.busy ? 'Signing in…' : mode === 'password' ? 'Enter' : 'Send link'}
-          </button>
-        </form>
+        </>
+      ) : (
+        form
       )}
       <p className="small muted center" style={{ marginTop: '1.25rem' }}>
         Membership is by invitation. Ask the organiser for an invite link.
@@ -167,19 +164,28 @@ export function Setup() {
   );
 }
 
+interface InviteInfo {
+  tournament: string | null;
+  playerName: string | null;
+  role: string;
+  discord: boolean;
+  games: { id: string; name: string }[];
+}
+
 export function Invite() {
   const { token } = useParams();
-  const { me, reloadMe } = useApp();
+  const { me } = useApp();
   const nav = useNavigate();
-  const [info, setInfo] = useState<{ emailRestricted: boolean; tournament: string | null; playerName: string | null; role: string; discord: boolean } | null>(null);
+  const [info, setInfo] = useState<InviteInfo | null>(null);
   const [err, setErr] = useState<string | null>(null);
-  const [f, setF] = useState({ displayName: '', email: '', password: '' });
+  const [games, setGames] = useState<string[]>([]);
   const s = useSubmit();
   useEffect(() => {
-    api<typeof info>('/api/auth/invite/inspect', { body: { token } })
+    api<InviteInfo>('/api/auth/invite/inspect', { body: { token } })
       .then((i) => {
         setInfo(i);
-        if (i?.playerName) setF((x) => ({ ...x, displayName: i.playerName! }));
+        // With a single game there is nothing to decide, so it starts ticked.
+        if (i.games.length === 1) setGames([i.games[0].id]);
       })
       .catch((e) => setErr(e.message));
   }, [token]);
@@ -187,100 +193,72 @@ export function Invite() {
     return (
       <AuthFrame title="Invitation">
         <div className="notice bad">{err}</div>
+        {me?.user && (
+          <p className="center" style={{ marginTop: '1rem' }}>
+            <Link to="/dashboard">Go to my dashboard</Link>
+          </p>
+        )}
       </AuthFrame>
     );
   if (!info) return <AuthFrame title="Invitation">…</AuthFrame>;
   if (me?.user)
     return (
-      <AuthFrame title="Join" kicker="Invitation">
-        <p>{info.tournament ? `You've been invited to ${info.tournament}.` : 'You are already a member.'}</p>
-        {s.error && <div className="notice bad">{s.error}</div>}
-        {info.tournament && (
-          <button className="btn primary block" onClick={() => s.run(async () => { await api('/api/auth/invite/accept', { body: { token } }); nav('/dashboard'); })}>
+      <AuthFrame title={info.tournament ? 'Join' : 'Already a member'} kicker="Invitation">
+        {info.playerName ? (
+          <p>This link is for a new member to claim the player record <strong>{info.playerName}</strong>. You're signed in as {me.user.displayName}, so there's nothing for you to do here.</p>
+        ) : info.tournament ? (
+          <p>{me.user.displayName}, you've been invited to {info.tournament}.</p>
+        ) : (
+          <p>You're signed in as {me.user.displayName}. This link is for people who don't have an account yet, so there's nothing for you to do here.</p>
+        )}
+        {s.error && <div className="notice bad" role="alert" style={{ marginBottom: '1rem' }}>{s.error}</div>}
+        {info.tournament && !info.playerName ? (
+          <button
+            className="btn primary block"
+            disabled={s.busy}
+            onClick={() =>
+              s.run(async () => {
+                const r = await api<{ slug: string | null; joined: string | null; problem: string | null }>('/api/auth/invite/accept', { body: { token } });
+                if (r.problem) throw new Error(r.problem);
+                nav(r.slug ? `/t/${r.slug}` : `/dashboard?joined=${encodeURIComponent(r.joined ?? '')}`);
+              })
+            }
+          >
             Join {info.tournament}
           </button>
+        ) : (
+          <Link className="btn block" to="/tournaments">
+            See the tournaments
+          </Link>
         )}
       </AuthFrame>
     );
+  const asksGames = info.role !== 'spectator' && info.games.length > 0;
+  const start = `/api/auth/discord/start?mode=login&invite=${encodeURIComponent(token!)}${asksGames ? `&games=${encodeURIComponent(games.join(','))}` : ''}`;
   return (
     <AuthFrame title="You are summoned" kicker={info.tournament ? `Invitation · ${info.tournament}` : 'Invitation'}>
       {info.playerName && <p className="center">This invitation claims the player record <strong>{info.playerName}</strong>.</p>}
-      {info.discord && (
-        <>
-          <a className="btn block" href={`/api/auth/discord/start?mode=login&invite=${encodeURIComponent(token!)}`} style={{ background: '#5865F2', color: '#fff', borderColor: '#5865F2' }}>
-            Join with Discord
-          </a>
-          <div className="center small muted" style={{ margin: '1rem 0' }}>
-            or create a password
-          </div>
-        </>
+      <p className="center">{info.tournament ? `Sign up with Discord and you're entered in ${info.tournament}.` : "Sign up with Discord. You'll be invited when a tournament you can play in starts."}</p>
+      {asksGames && (
+        <fieldset style={{ border: 0, padding: 0, margin: '0 0 1.25rem' }}>
+          <legend className="ui small muted">Which games do you want to compete in?</legend>
+          {info.games.map((g) => (
+            <label key={g.id} className="check" style={{ marginTop: 8 }}>
+              <input type="checkbox" checked={games.includes(g.id)} onChange={(e) => setGames(e.target.checked ? [...games, g.id] : games.filter((x) => x !== g.id))} />
+              {g.name}
+            </label>
+          ))}
+          {!games.length && <div className="hint">Choose at least one game to continue.</div>}
+        </fieldset>
       )}
-      <form
-        onSubmit={(e) => {
-          e.preventDefault();
-          void s.run(async () => {
-            await api('/api/auth/invite/redeem', { body: { token, ...f } });
-            await reloadMe();
-            nav('/profile?welcome=1');
-          });
-        }}
-      >
-        <div className="field">
-          <label htmlFor="dn">Display name</label>
-          <input id="dn" type="text" required maxLength={40} value={f.displayName} onChange={(e) => setF({ ...f, displayName: e.target.value })} />
-        </div>
-        <div className="field">
-          <label htmlFor="em">Email</label>
-          <input id="em" type="email" required autoComplete="email" value={f.email} onChange={(e) => setF({ ...f, email: e.target.value })} />
-          {info.emailRestricted && <div className="hint">This invitation is for a specific email address.</div>}
-        </div>
-        <div className="field">
-          <label htmlFor="pw">Password</label>
-          <input id="pw" type="password" required minLength={10} autoComplete="new-password" value={f.password} onChange={(e) => setF({ ...f, password: e.target.value })} />
-          <div className="hint">At least 10 characters.</div>
-        </div>
-        {s.error && <div className="notice bad" role="alert" style={{ marginBottom: '1rem' }}>{s.error}</div>}
-        <button className="btn primary block lg" disabled={s.busy}>
-          Join the community
-        </button>
-      </form>
-    </AuthFrame>
-  );
-}
-
-/** Opening the emailed link does nothing until the button is pressed (safe against link prefetchers). */
-export function MagicLogin() {
-  const [params] = useSearchParams();
-  const { reloadMe } = useApp();
-  const nav = useNavigate();
-  const s = useSubmit();
-  return (
-    <AuthFrame title="Sign in">
-      {s.error && <div className="notice bad" style={{ marginBottom: '1rem' }}>{s.error}</div>}
-      <button className="btn primary block lg" disabled={s.busy} onClick={() => s.run(async () => { await api('/api/auth/magic/consume', { body: { token: params.get('token') } }); await reloadMe(); nav('/dashboard'); })}>
-        Continue to sign in
-      </button>
-    </AuthFrame>
-  );
-}
-
-export function VerifyEmail() {
-  const [params] = useSearchParams();
-  const { reloadMe } = useApp();
-  const [done, setDone] = useState(false);
-  const s = useSubmit();
-  return (
-    <AuthFrame title="Verify email">
-      {done ? (
-        <div className="notice">Your email address is verified. <Link to="/profile">Back to your profile</Link></div>
+      {info.discord ? (
+        <DiscordButton href={start} disabled={asksGames && !games.length}>Join with Discord</DiscordButton>
       ) : (
-        <>
-          {s.error && <div className="notice bad" style={{ marginBottom: '1rem' }}>{s.error}</div>}
-          <button className="btn primary block lg" disabled={s.busy} onClick={() => s.run(async () => { await api('/api/auth/verify-email/confirm', { body: { token: params.get('token') } }); await reloadMe(); setDone(true); })}>
-            Confirm my email address
-          </button>
-        </>
+        <div className="notice bad">Discord sign-in isn't set up on this site yet, so new members can't join. Tell the organiser.</div>
       )}
+      <p className="small muted center" style={{ marginTop: '1.25rem' }}>
+        Already a member? <Link to={`/login?next=${encodeURIComponent(`/invite/${token}`)}`}>Sign in</Link>
+      </p>
     </AuthFrame>
   );
 }

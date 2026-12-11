@@ -7,6 +7,7 @@ import { Confirm, ErrorState, Icon, Loading, SectionTitle, When } from '../../co
 import { AdminTournaments, TournamentWizard, TournamentManage } from './AdminTournaments';
 import { AdminGames, GameEditor } from './AdminGames';
 import { Branding, MediaLibrary } from './AdminBranding';
+import { inviteNeverExpires, inviteUsedUp } from '../../../shared/invites';
 import { AdminNotifications } from './AdminNotifications';
 
 export default function Admin() {
@@ -145,8 +146,7 @@ function Overview() {
 interface UserRow {
   id: string;
   role: string;
-  email: string | null;
-  email_verified_at: string | null;
+  has_password: number;
   status: string;
   created_at: string;
   player_id: string;
@@ -157,10 +157,10 @@ interface UserRow {
 
 function People() {
   const q = useApi<{ users: UserRow[]; unclaimed: { id: string; display_name: string }[] }>('/api/admin/users');
-  const inv = useApi<{ invitations: { id: string; email: string | null; role: string; tournament: string | null; player: string | null; expires_at: string; uses: number; max_uses: number; revoked_at: string | null }[] }>('/api/admin/invitations');
+  const inv = useApi<{ invitations: { id: string; role: string; tournament: string | null; player: string | null; expires_at: string; uses: number; max_uses: number; revoked_at: string | null }[] }>('/api/admin/invitations');
   const { me, toast, tournaments } = useApp();
   const [newName, setNewName] = useState('');
-  const [form, setForm] = useState({ email: '', role: 'player', tournamentId: '', playerId: '', days: 14, maxUses: 1 });
+  const [form, setForm] = useState({ role: 'player', tournamentId: '', playerId: '', days: 14, maxUses: 1 });
   const [link, setLink] = useState<string | null>(null);
   if (q.loading) return <Loading />;
   if (q.error || !q.data) return <ErrorState error={q.error} retry={q.reload} />;
@@ -174,7 +174,7 @@ function People() {
           onSubmit={async (e) => {
             e.preventDefault();
             try {
-              const r = await api<{ url: string }>('/api/admin/invitations', { body: { email: form.email || null, role: form.role, tournamentId: form.tournamentId || null, playerId: form.playerId || null, days: form.days, maxUses: form.maxUses } });
+              const r = await api<{ url: string }>('/api/admin/invitations', { body: { role: form.role, tournamentId: form.tournamentId || null, playerId: form.playerId || null, days: form.days, maxUses: form.maxUses } });
               setLink(r.url);
               inv.reload();
             } catch (er) {
@@ -182,10 +182,6 @@ function People() {
             }
           }}
         >
-          <div className="field">
-            <label htmlFor="ie">Restrict to email (optional)</label>
-            <input id="ie" type="email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} />
-          </div>
           <div className="field">
             <label htmlFor="ir">Role</label>
             <select id="ir" value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value })}>
@@ -198,7 +194,7 @@ function People() {
           <div className="field">
             <label htmlFor="it">Join tournament (optional)</label>
             <select id="it" value={form.tournamentId} onChange={(e) => setForm({ ...form, tournamentId: e.target.value })}>
-              <option value="">—</option>
+              <option value="">None — just sign up to the site</option>
               {tournaments.map((t) => (
                 <option key={t.id} value={t.id}>
                   {t.name}
@@ -219,11 +215,13 @@ function People() {
           </div>
           <div className="field">
             <label htmlFor="id">Expires after (days)</label>
-            <input id="id" type="number" min={1} max={60} value={form.days} onChange={(e) => setForm({ ...form, days: +e.target.value })} />
+            <input id="id" type="number" min={0} max={365} value={form.days} onChange={(e) => setForm({ ...form, days: +e.target.value })} />
+            <div className="hint">{form.days === 0 ? 'Never expires' : '0 = never expires'}</div>
           </div>
           <div className="field">
             <label htmlFor="iu">Uses</label>
-            <input id="iu" type="number" min={1} max={50} value={form.maxUses} onChange={(e) => setForm({ ...form, maxUses: +e.target.value })} />
+            <input id="iu" type="number" min={0} max={500} value={form.maxUses} onChange={(e) => setForm({ ...form, maxUses: +e.target.value })} />
+            <div className="hint">{form.maxUses === 0 ? 'Unlimited uses' : '0 = unlimited'}</div>
           </div>
           <button className="btn primary">Create invitation link</button>
         </form>
@@ -239,12 +237,19 @@ function People() {
       </section>
       <section className="plate">
         <SectionTitle as="h3">Members</SectionTitle>
+        {(() => {
+          const none = q.data.users.filter((u) => u.status === 'active' && !u.providers?.includes('discord'));
+          return none.length ? (
+            <p className="small notice warn">
+              No Discord linked: <strong>{none.map((u) => u.display_name).join(', ')}</strong>. Discord can't mention them, and they still sign in with a password. Ask them to sign in and press Link Discord.
+            </p>
+          ) : null;
+        })()}
         <div className="table-wrap">
           <table className="data">
             <thead>
               <tr>
                 <th>Player</th>
-                <th>Email</th>
                 <th>Sign-in</th>
                 <th>Role</th>
                 <th>Last seen</th>
@@ -257,10 +262,7 @@ function People() {
                   <td>
                     <Link to={`/players/${u.player_id}`}>{u.display_name}</Link>
                   </td>
-                  <td className="small">
-                    {u.email} {u.email && (u.email_verified_at ? <span className="badge ok">verified</span> : <span className="badge">unverified</span>)}
-                  </td>
-                  <td className="small">{['password', ...(u.providers?.split(',') ?? [])].join(', ')}</td>
+                  <td className="small">{u.providers?.includes('discord') ? <span className="badge ok">Discord</span> : <span className="badge warn">Password only</span>}</td>
                   <td>
                     <select
                       value={u.role}
@@ -321,13 +323,13 @@ function People() {
         <section className="plate">
           <SectionTitle as="h3">Invitations</SectionTitle>
           {inv.data?.invitations.map((i) => {
-            const live = !i.revoked_at && i.expires_at > new Date().toISOString() && i.uses < i.max_uses;
+            const live = !i.revoked_at && i.expires_at > new Date().toISOString() && !inviteUsedUp(i.uses, i.max_uses);
             return (
               <div key={i.id} className="row between small" style={{ padding: '0.3rem 0', borderBottom: '1px solid var(--line-soft)' }}>
                 <span>
-                  {i.role} {i.email ? `· ${i.email}` : ''} {i.tournament ? `· ${i.tournament}` : ''} {i.player ? `· claims ${i.player}` : ''}
+                  {i.role} {i.tournament ? `· ${i.tournament}` : i.player ? '' : '· general sign-up'} {i.player ? `· claims ${i.player}` : ''}
                   <div className="tiny muted">
-                    {i.uses}/{i.max_uses} used · expires {fmtDateTime(i.expires_at)}
+                    {i.max_uses === 0 ? `${i.uses} used · unlimited` : `${i.uses}/${i.max_uses} used`} · {inviteNeverExpires(i.expires_at) ? 'never expires' : `expires ${fmtDateTime(i.expires_at)}`}
                   </div>
                 </span>
                 {live ? (
@@ -335,7 +337,7 @@ function People() {
                     Revoke
                   </button>
                 ) : (
-                  <span className="badge">{i.revoked_at ? 'revoked' : i.uses >= i.max_uses ? 'used' : 'expired'}</span>
+                  <span className="badge">{i.revoked_at ? 'revoked' : inviteUsedUp(i.uses, i.max_uses) ? 'used' : 'expired'}</span>
                 )}
               </div>
             );

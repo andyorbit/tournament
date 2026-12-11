@@ -7,8 +7,6 @@ export type Role = 'owner' | 'admin' | 'moderator' | 'player' | 'spectator';
 export interface Me {
   id: string;
   role: Role;
-  email: string | null;
-  emailVerified: boolean;
   timezone: string;
   playerId: string | null;
   displayName: string;
@@ -20,7 +18,7 @@ export interface MeResponse {
   user: Me | null;
   needsSetup: boolean;
   accessMode: 'private' | 'public_view' | 'open';
-  providers: { password: boolean; discord: boolean; email: boolean };
+  providers: { password: boolean; discord: boolean };
   environment: string;
 }
 
@@ -137,6 +135,8 @@ export interface TournamentDetail {
   statuses: { player_id: string; state: string; match_id: string | null; updated_at: string }[];
   adjustments: { id: string; participant_id: string; points: number; reason: string; display_name: string; created_at: string }[];
   lateEntry: LateEntry;
+  /** My opt-in invitation to this tournament, if an organiser sent one. */
+  myInvite: 'invited' | 'declined' | null;
   serverTime: string;
 }
 

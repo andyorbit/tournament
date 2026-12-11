@@ -15,10 +15,12 @@ export function postResultCard(j: Job) {
   enqueue?.(j);
 }
 
+const FALLBACK = "Your result is saved, but its picture couldn't be posted to Discord. A plain text result follows if one is set up.";
+
 const NONE: TournamentDetail['participants'] = [];
 
 export function ResultCardPoster() {
-  const { site } = useApp();
+  const { site, toast } = useApp();
   const [job, setJob] = useState<(Job & { d: TournamentDetail }) | null>(null);
   const { sigils, hidden } = useSigils(job?.d.participants ?? NONE);
   const started = useRef<string | null>(null);
@@ -30,14 +32,14 @@ export function ResultCardPoster() {
         if (!d.tournament.discord?.posting) return;
         started.current = null;
         setJob({ ...j, d });
-      } catch {
-        /* the text result post is the fallback */
+      } catch (e) {
+        toast(`${FALLBACK} (${(e as Error).message})`, 'error');
       }
     };
     return () => {
       enqueue = null;
     };
-  }, []);
+  }, [toast]);
   useEffect(() => {
     if (!job || started.current === job.matchId) return;
     // Wait one frame so the hidden faction sigils have been turned into images.
@@ -46,7 +48,11 @@ export function ResultCardPoster() {
     started.current = job.matchId;
     const ctx = cardContext(job.d, site, sigils);
     const spec = resultCardSpec(ctx, job.matchId);
-    if (!spec) return;
+    if (!spec) {
+      toast(FALLBACK, 'error');
+      setJob(null);
+      return;
+    }
     const board = boardCardSpec(ctx);
     (async () => {
       const canvas = document.createElement('canvas');
@@ -58,12 +64,11 @@ export function ResultCardPoster() {
         await drawCard(c2, board);
         fd.append('board', await canvasToPng(c2), 'board.png');
       }
-      await fetch(`/api/matches/${job.matchId}/result-card`, { method: 'POST', body: fd, credentials: 'same-origin' });
+      const res = await fetch(`/api/matches/${job.matchId}/result-card`, { method: 'POST', body: fd, credentials: 'same-origin' });
+      if (!res.ok) throw new Error(((await res.json().catch(() => ({}))) as { message?: string }).message ?? `error ${res.status}`);
     })()
-      .catch(() => {
-        /* the text result post is the fallback */
-      })
+      .catch((e) => toast(`${FALLBACK} (${(e as Error).message})`, 'error'))
       .finally(() => setJob(null));
-  }, [job, sigils, site]);
+  }, [job, sigils, site, toast]);
   return <>{job && hidden}</>;
 }

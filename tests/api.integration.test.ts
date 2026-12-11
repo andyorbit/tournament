@@ -114,18 +114,14 @@ d('API security & workflows', () => {
 
   it('rejects invalid invitations and tokens', async () => {
     expect((await anon.req('/api/auth/invite/inspect', { body: { token: 'x'.repeat(32) } })).status).toBe(400);
-    expect((await anon.req('/api/auth/magic/consume', { body: { token: 'y'.repeat(43) } })).status).toBe(400);
   });
 
-  it('issues single-use invitations that create accounts', async () => {
-    const inv = await admin.req('/api/admin/invitations', { body: { role: 'spectator', days: 1, maxUses: 1 } });
-    const token = inv.json.url.split('/invite/')[1];
-    const n = new Client();
-    const email = `spec-${Date.now()}@example.test`;
-    expect((await n.req('/api/auth/invite/redeem', { body: { token, displayName: 'Watcher', email, password: 'a-long-password' } })).status).toBe(200);
-    expect((await new Client().req('/api/auth/invite/redeem', { body: { token, displayName: 'Again', email: `x${email}`, password: 'a-long-password' } })).status).toBe(400);
-    // spectators cannot upload or post battle notes
-    expect((await n.req('/api/posts', { body: { body: 'hi' } })).status).toBe(403);
+  it('spectators cannot post', async () => {
+    const users = (await admin.req('/api/admin/users')).json.users;
+    const id = users.find((u: any) => u.player_id === p1Pid).id;
+    expect((await admin.req(`/api/admin/users/${id}`, { method: 'PUT', body: { role: 'spectator' } })).status).toBe(200);
+    expect((await p1.req('/api/posts', { body: { body: 'hi' } })).status).toBe(403);
+    expect((await admin.req(`/api/admin/users/${id}`, { method: 'PUT', body: { role: 'player' } })).status).toBe(200);
   });
 
   it('validates uploads: size, type and real content', async () => {

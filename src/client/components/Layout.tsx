@@ -37,6 +37,12 @@ export function Layout({ children }: { children: ReactNode }) {
   return (
     <>
       {!online && <div className="offline" role="status">You are offline — information shown may be out of date and changes cannot be saved.</div>}
+      {signedIn && me.providers.discord && !me.user!.identities.some((i) => i.provider === 'discord') && (
+        <div className="notice warn row between" style={{ justifyContent: 'center', gap: '1rem' }}>
+          <span>Link your Discord account: it's how you'll sign in and be told about matches.</span>
+          <a className="btn sm" href="/api/auth/discord/start?mode=link">Link Discord</a>
+        </div>
+      )}
       <header className="topbar">
         <div className="shell topbar-inner">
           <Link to="/" className="brand" aria-label={`${site?.theme.siteName ?? 'Home'} home`}>

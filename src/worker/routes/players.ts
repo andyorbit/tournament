@@ -3,6 +3,7 @@ import { importDiscordAvatar } from '../services/discordAvatar';
 import { z } from 'zod';
 import type { AppEnv } from '../env';
 import { HttpError, all, body, first, hasRole, newId, nowIso, parseJson, requireRole, requireUser, run } from '../lib/util';
+import { pendingInvites } from '../services/tournamentInvites';
 import { requireView } from '../lib/access';
 import { audit } from '../lib/audit';
 import { randomToken, sha256Hex } from '../lib/crypto';
@@ -11,7 +12,7 @@ import { leagueStandings } from '../services/tournament';
 
 export const players = new Hono<AppEnv>();
 
-const PUBLIC_FIELDS = 'p.id, p.display_name, p.nickname, p.bio, p.avatar_media_id, p.banner_media_id, p.preferred_faction_id, p.army_name, p.social_links, p.visibility, p.created_at, p.user_id IS NOT NULL registered, p.anonymised';
+const PUBLIC_FIELDS = 'p.id, p.display_name, p.nickname, p.bio, p.avatar_media_id, p.banner_media_id, p.preferred_faction_id, p.army_name, p.social_links, p.favourite_games, p.visibility, p.created_at, p.user_id IS NOT NULL registered, p.anonymised';
 
 players.get('/', async (c) => {
   await requireView(c);
@@ -83,7 +84,7 @@ players.get('/:id', async (c) => {
   );
   const identities = await all(c.env.DB, "SELECT provider, provider_username, avatar_url FROM auth_identities WHERE user_id = ? AND provider = 'discord'", p.user_id ?? '');
   return c.json({
-    player: { ...p, user_id: undefined, social_links: parseJson(p.social_links as string, {}), isSelf, discord: identities[0] ?? null },
+    player: { ...p, user_id: undefined, favourite_games: parseJson(p.favourite_games as string | null, null), social_links: parseJson(p.social_links as string, {}), isSelf, discord: identities[0] ?? null },
     stats: { ...stats, elo, scope: gameId ? 'game' : 'lifetime' },
     games,
     matches: ms.slice(-30).reverse().map((m) => ({ ...m, result: resultOf(m) })),
@@ -111,6 +112,7 @@ const profileInput = z.object({
   avatarMediaId: z.string().max(40).nullish(),
   bannerMediaId: z.string().max(40).nullish(),
   timezone: z.string().max(60).optional(),
+  games: z.array(z.string().max(40)).max(50).optional(),
 });
 
 async function updateProfile(db: D1Database, playerId: string, b: z.infer<typeof profileInput>, userId: string | null) {
@@ -125,6 +127,7 @@ async function updateProfile(db: D1Database, playerId: string, b: z.infer<typeof
       ['visibility', b.visibility],
       ['avatar_media_id', b.avatarMediaId],
       ['banner_media_id', b.bannerMediaId],
+      ['favourite_games', b.games === undefined ? undefined : JSON.stringify(b.games)],
     ] as [string, unknown][]
   ).filter(([, v]) => v !== undefined);
   if (map.length) await run(db, `UPDATE players SET ${map.map(([k]) => `${k} = ?`).join(', ')}, updated_at = ? WHERE id = ?`, ...map.map(([, v]) => v ?? null), nowIso(), playerId);
@@ -187,7 +190,7 @@ export const me = new Hono<AppEnv>();
 
 me.get('/dashboard', async (c) => {
   const u = requireUser(c);
-  if (!u.playerId) return c.json({ next: null, outstanding: [], tournaments: [] });
+  if (!u.playerId) return c.json({ next: null, outstanding: [], tournaments: [], invites: [] });
   // "Me" includes any 2v2 teams I'm in.
   const teamIds = (await all<{ id: string }>(c.env.DB, 'SELECT pl.id FROM players pl JOIN team_members tm ON tm.team_id = pl.team_id WHERE tm.player_id = ?', u.playerId)).map((r) => r.id);
   const myIds = [u.playerId, ...teamIds];
@@ -243,6 +246,7 @@ me.get('/dashboard', async (c) => {
     outstanding: outstanding.map(decorate),
     tournaments: positions,
     activity: recent,
+    invites: await pendingInvites(c.env.DB, u.playerId),
     unread: unread?.n ?? 0,
     screenshots: shots.map((s) => ({ ...(s as object), variants: parseJson((s as { variants: string }).variants, {}) })),
     serverTime: nowIso(),

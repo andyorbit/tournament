@@ -3,7 +3,9 @@
 The site is built so you can play in the tournament instead of running it. Day-to-day, Administration → **Overview** lists only what needs a human: blockers (red) and warnings (amber), each with a **Resolve** link.
 
 ## Inviting your friends
-Administration → **Players & access** → *Invite someone*. Choose a role (Player by default), optionally restrict the invite to one email address, a tournament to join, or an existing player record to claim. Copy the link: it's shown once, expires, can be single-use, and can be revoked. If you add players before they've signed up (to seed a tournament), invite them with "Claims player record" so their history attaches to their new account.
+Administration → **Players & access** → *Invite someone*. Choose a role (Player by default), and optionally a tournament to join or an existing player record to claim. Without a tournament the link is a general sign-up. Set days or uses to 0 for no limit (player and spectator links only). Copy the link: it's shown once and can be revoked. New members join with Discord and choose the games they compete in.
+
+To invite people who are already registered, select them on the last step of the tournament wizard, or on the tournament's **Participants** tab while registration is open. Discord gets one post mentioning them, each gets an inbox message, and they accept or decline on the tournament page. This is a channel post, not a private message: private messages would need a Discord bot. If you add players before they've signed up (to seed a tournament), invite them with "Claims player record" so their history attaches to their new account.
 
 ## Running a tournament
 1. **Create**: Tournaments → *Create tournament*. Pick the game and a template (six-player league + wildcard playoffs is the default; the alternative gives the top two semi-final byes), name it, choose players in seed order and their factions, tweak format/scoring (Simple or Advanced), pick hero art, preview the match counts and **Launch**. Launching generates the 15 league fixtures (5 rounds × 3 simultaneous matches). The wizard autosaves; you can also *Save as draft*.
@@ -33,7 +35,7 @@ Administration → **Players & access** → *Invite someone*. Choose a role (Pla
 - **Media library**: upload your own screenshots or artwork you have the right to use, organise by collection/tag, see where each file is used before deleting, and replace a file everywhere at once.
 
 ## Notifications
-Administration → **Notifications**. Default rules: when scheduled (inbox + email), 24 h before (email), 1 h before (email + Discord), 10 min before (Discord + push), rescheduled, cancelled, results (inbox + Discord), playoffs and champion. Edit, pause, duplicate (copies start paused) or create rules. Templates support only whitelisted `{{variables}}` with preview. *Delivery history* shows every send, skip and failure with a retry button. Players choose their own channels, categories, quiet hours and mute periods, which can only remove notifications, never duplicate them.
+Administration → **Notifications**. Default rules: when scheduled (inbox), 24 h before (inbox + Discord), 1 h before (Discord), 10 min before (Discord + push), rescheduled, cancelled, results (inbox + Discord), playoffs and champion. Edit, pause, duplicate (copies start paused) or create rules. Templates support only whitelisted `{{variables}}` with preview. *Delivery history* shows every send, skip and failure with a retry button. Players choose their own channels, categories, quiet hours and mute periods, which can only remove notifications, never duplicate them.
 
 ## Roles
 Owner (everything, incl. administrators, settings and backups) › Administrator (tournaments, games, branding, media, notifications) › Moderator (results, fixtures, content moderation) › Player › Spectator (view, comment, react). All checks happen on the server.

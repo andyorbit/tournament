@@ -5,6 +5,7 @@ import { buildBracket } from '../../shared/engine/bracket';
 import { downstreamOf, knockoutWinner, progressBracket } from '../../shared/engine/progression';
 import type { BracketStageConfig, BracketState, EngineMatch, LeagueStageConfig, MatchStatus, Outcome, StageConfig, TournamentConfig } from '../../shared/engine/types';
 import { HttpError, all, first, newId, nowIso, parseJson, run, slugify } from '../lib/util';
+import { capacity } from '../../shared/invites';
 import { audit, activity } from '../lib/audit';
 import { emitEvent, cancelMatchDeliveries, scheduleMatchReminders } from './notify';
 import type { SessionUser } from '../env';
@@ -343,13 +344,15 @@ export async function addParticipant(
   t: TournamentRow,
   playerId: string,
   factionId: string | null,
-  opts: { overrideCutoff?: boolean; selfJoin?: boolean } = {},
+  opts: { overrideCutoff?: boolean; selfJoin?: boolean; enforceMax?: boolean } = {},
 ): Promise<{ added: boolean; created: number; newRounds: number; raisedMax?: number }> {
   const late = await lateEntryStatus(db, t);
+  if (['completed', 'archived', 'cancelled'].includes(t.status)) throw new HttpError(409, 'closed', `This tournament is ${t.status === 'cancelled' ? 'cancelled' : 'over'}, so no one can join it.`);
+  // Also covers knockout-only events, where a newcomer would have no place in the bracket.
+  if (late.closed) throw new HttpError(409, 'late_closed', 'The league has finished or the playoffs have started, so no one can join this tournament now.');
   if (late.leagueStarted) {
-    if (late.closed) throw new HttpError(409, 'late_closed', 'The league has finished or the playoffs have started, so no one can join this tournament now.');
     if (opts.selfJoin && !late.selfJoin) throw new HttpError(409, 'late_closed', 'Joining after the start is by organiser approval only. Ask an organiser to add you.');
-    if (!late.open && !opts.overrideCutoff)
+    if (late.percent >= late.untilPercent && !opts.overrideCutoff)
       throw new HttpError(409, 'late_cutoff', `The league is ${late.percent}% played, past the ${late.untilPercent}% late-entry cut-off.`);
   }
   const existing = await first<{ id: string; status: string }>(db, 'SELECT id, status FROM participants WHERE tournament_id = ? AND player_id = ?', t.id, playerId);
@@ -357,20 +360,28 @@ export async function addParticipant(
   // 2v2: someone joining alone (e.g. by invitation) is entered as "waiting for a partner".
   // They get no fixtures; fixtures can't be generated until everyone is in a team.
   let awaitingPartner = false;
-  if ((parseJson<TournamentConfig>(t.config, null as never).teamSize ?? 1) > 1) {
+  const tc = parseJson<TournamentConfig>(t.config, null as never);
+  const teamSize = tc.teamSize ?? 1;
+  if (teamSize > 1) {
     const pl = await first<{ team_id: string | null }>(db, 'SELECT team_id FROM players WHERE id = ?', playerId);
     awaitingPartner = !pl?.team_id;
+    // Already in a team here: a second, solo entry would double-book them.
+    if (awaitingPartner && (await first(db, "SELECT 1 FROM participants pa JOIN players tp ON tp.id = pa.player_id JOIN team_members tm ON tm.team_id = tp.team_id WHERE pa.tournament_id = ? AND pa.status = 'active' AND tm.player_id = ?", t.id, playerId)))
+      return { added: false, created: 0, newRounds: 0 };
   }
   let raisedMax: number | undefined;
-  if (late.participants + 1 > late.maxParticipants) {
-    if (opts.selfJoin) throw new HttpError(409, 'full', 'This tournament is full');
-    const cfg = parseJson<TournamentConfig>(t.config, null as never);
-    cfg.maxParticipants = raisedMax = late.participants + 1;
-    await run(db, 'UPDATE tournaments SET config = ?, updated_at = ? WHERE id = ?', JSON.stringify(cfg), nowIso(), t.id);
+  // Places are counted in people: someone waiting for a partner takes half a 2v2 team's place.
+  const entries = await all<{ isTeam: number }>(db, "SELECT p.team_id IS NOT NULL isTeam FROM participants pa JOIN players p ON p.id = pa.player_id WHERE pa.tournament_id = ? AND pa.status = 'active'", t.id);
+  const cap = capacity(entries.map((e) => ({ isTeam: !!e.isTeam })), tc.maxParticipants, teamSize);
+  const needs = teamSize > 1 && !awaitingPartner ? teamSize : 1;
+  if (needs > cap.left) {
+    if (opts.selfJoin || opts.enforceMax) throw new HttpError(409, 'full', 'This tournament is full');
+    tc.maxParticipants = raisedMax = Math.ceil((cap.used + needs) / teamSize);
+    await run(db, 'UPDATE tournaments SET config = ?, updated_at = ? WHERE id = ?', JSON.stringify(tc), nowIso(), t.id);
   }
   const count = await first<{ n: number }>(db, 'SELECT COUNT(*) n FROM participants WHERE tournament_id = ?', t.id);
   if (existing) await run(db, "UPDATE participants SET status = 'active', faction_id = COALESCE(?, faction_id) WHERE id = ?", factionId, existing.id);
-  else await run(db, 'INSERT INTO participants (id,tournament_id,player_id,seed,faction_id) VALUES (?,?,?,?,?)', newId('pa_'), t.id, playerId, (count?.n ?? 0) + 1, factionId);
+  else await run(db, 'INSERT OR IGNORE INTO participants (id,tournament_id,player_id,seed,faction_id) VALUES (?,?,?,?,?)', newId('pa_'), t.id, playerId, (count?.n ?? 0) + 1, factionId);
   if (!late.leagueStarted || awaitingPartner) return { added: true, created: 0, newRounds: 0, raisedMax };
   const r = await addMissingLeagueMatches(db, actorId, t.id);
   const p = await first<{ display_name: string }>(db, 'SELECT display_name FROM players WHERE id = ?', playerId);
@@ -789,7 +800,7 @@ export async function scheduleMatch(db: D1Database, user: SessionUser, matchId: 
 /** Admin dashboard: things that need a human. */
 export async function healthIssues(db: D1Database, communityId: string) {
   const issues: { level: 'blocker' | 'warning'; text: string; link: string }[] = [];
-  const ts = await all<TournamentRow>(db, "SELECT * FROM tournaments WHERE community_id = ? AND status IN ('active','scheduled','paused','draft') AND deleted_at IS NULL AND is_sandbox = 0", communityId);
+  const ts = await all<TournamentRow>(db, "SELECT * FROM tournaments WHERE community_id = ? AND status IN ('active','scheduled','paused','draft','registration_open','registration_closed') AND deleted_at IS NULL AND is_sandbox = 0", communityId);
   const now = nowIso();
   for (const t of ts) {
     const link = `/admin/tournaments/${t.id}`;
@@ -799,14 +810,16 @@ export async function healthIssues(db: D1Database, communityId: string) {
     if (overdue && overdue.n) issues.push({ level: 'warning', text: `${t.name}: ${overdue.n} scheduled match(es) are overdue for a result`, link });
     const st = await leagueStandings(db, t.id);
     if (st && st.rows.some((r) => r.tieAffectsQualification) && st.rows.every((r) => r.remaining === 0)) issues.push({ level: 'blocker', text: `${t.name}: a league tie affects qualification`, link });
+    const hook = parseJson<{ announceWebhook?: string }>(t.discord, {}).announceWebhook;
+    if (t.status !== 'draft' && !hook) issues.push({ level: 'warning', text: `${t.name}: no Discord announcements webhook, so reminders and announcements can't be posted. Add one on its Discord tab`, link });
     const parts = await getParticipants(db, t.id);
     const cfg = parseJson<TournamentConfig>(t.config, null as never);
-    if (parts.length < 2) issues.push({ level: 'warning', text: `${t.name}: add participants`, link });
-    if (cfg.factionLock && parts.some((p) => !p.faction_id)) issues.push({ level: 'warning', text: `${t.name}: some players have not chosen a faction`, link });
+    if (parts.length < 2 && t.status !== 'registration_open') issues.push({ level: 'warning', text: `${t.name}: add participants`, link });
+    if (cfg.factionLock && !t.status.startsWith('registration') && (cfg.teamSize ?? 1) <= 1 && parts.some((p) => !p.faction_id)) issues.push({ level: 'warning', text: `${t.name}: some players have not chosen a faction`, link });
     const league = (await getStages(db, t.id)).find((s) => s.type === 'round_robin');
     if (league) {
       const n = await first<{ n: number }>(db, 'SELECT COUNT(*) n FROM matches WHERE stage_id = ?', league.id);
-      if (!n?.n && t.status !== 'draft') issues.push({ level: 'blocker', text: `${t.name}: league fixtures have not been generated`, link });
+      if (!n?.n && !['draft', 'registration_open', 'registration_closed'].includes(t.status)) issues.push({ level: 'blocker', text: `${t.name}: league fixtures have not been generated`, link });
     }
     const bstage = (await getStages(db, t.id)).find((s) => s.type === 'bracket');
     if (bstage) {

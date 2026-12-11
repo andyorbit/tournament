@@ -21,7 +21,7 @@ export async function ensureCommunity(db: D1Database): Promise<string> {
 
 const DEFAULT_TERMS = `This is a private community site for friends who play games together.
 
-What we store: your display name, profile details you choose to add, your email address (private — only used to sign you in and send the notifications you allow), your Discord identity if you link it, match results, and the images and files you upload.
+What we store: your display name, profile details you choose to add, your Discord identity (used to sign you in and mention you), match results, and the images and files you upload.
 
 Why: to run tournaments, keep a history of past competitions, and send reminders.
 

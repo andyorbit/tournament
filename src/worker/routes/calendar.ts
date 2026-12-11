@@ -40,8 +40,7 @@ calendar.get('/:file', async (c) => {
     `SELECT m.id, m.scheduled_at, m.calendar_sequence, m.status, m.room, t.name tname, p1.display_name na, p2.display_name nb
        FROM matches m JOIN tournaments t ON t.id = m.tournament_id AND t.deleted_at IS NULL AND t.is_sandbox = 0
        JOIN participants x ON x.id = m.participant_a JOIN participants y ON y.id = m.participant_b JOIN players p1 ON p1.id = x.player_id JOIN players p2 ON p2.id = y.player_id
-      WHERE m.scheduled_at IS NOT NULL AND (p1.user_id = ? OR p2.user_id = ?) AND m.scheduled_at > ?`,
-    u.id,
+      WHERE m.scheduled_at IS NOT NULL AND EXISTS (SELECT 1 FROM players p WHERE p.user_id = ? AND (p.id IN (p1.id, p2.id) OR p.id IN (SELECT tm.player_id FROM team_members tm WHERE tm.team_id IN (p1.team_id, p2.team_id)))) AND m.scheduled_at > ?`,
     u.id,
     new Date(Date.now() - 30 * 86400_000).toISOString(),
   );

@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { useApp } from '../lib/app';
 import { useApi, mediaUrl, api } from '../lib/api';
+import { capacity } from '../../shared/invites';
 import type { Match, Participant, TournamentDetail, TournamentSummary } from '../lib/types';
 import { Avatar, Countdown, Crumbs, Empty, ErrorState, Loading, Markdown, MatchCard, PartAvatar, SectionTitle, Sigil, StatusBadge, statusLabel, When } from '../components/ui';
 import { Bracket, heroArt, StandingsTable, TournamentProgress, useTournament } from './tournamentShared';
@@ -122,7 +123,7 @@ export function TournamentHome() {
       <div className="shell page stack">
         {d.tournament.isSandbox && <div className="sim-banner">Simulation sandbox — results here never affect real standings and no notifications are sent.</div>}
         {d.tournament.status === 'registration_open' ? <JoinPanel d={d} onJoined={reload} /> : <TournamentProgress d={d} />}
-        {d.tournament.status !== 'registration_open' && d.lateEntry?.open && d.lateEntry.selfJoin && !d.participants.some((p) => p.isMe && p.status === 'active') && <JoinPanel d={d} onJoined={reload} late />}
+        {d.tournament.status !== 'registration_open' && d.lateEntry?.open && (d.lateEntry.selfJoin || d.myInvite === 'invited') && !d.participants.some((p) => p.isMe && p.status === 'active') && <JoinPanel d={d} onJoined={reload} late />}
         {d.tournament.config.teamSize > 1 && <MyTeamPanel d={d} onChanged={reload} />}
         {champ && <ChampionBanner p={champ} d={d} />}
         {featured && <FeaturedMatch m={featured} byId={byId} d={d} />}
@@ -675,6 +676,40 @@ export function Rules() {
 }
 
 /** Sign-up panel shown while registration is open, or for late entry while the league is under way. */
+/** The answer to an organiser's invitation. Accepting is the join button of the panel itself. */
+function InviteAnswer({ d, onDone }: { d: TournamentDetail; onDone: () => void }) {
+  const { toast } = useApp();
+  const [busy, setBusy] = useState(false);
+  if (d.participants.some((p) => p.isMe && p.status === 'active')) return null;
+  if (d.myInvite === 'declined') return <div className="notice" style={{ marginBottom: '0.75rem' }}>You declined this invitation. Changed your mind? You can still join below while there's room.</div>;
+  if (d.myInvite !== 'invited') return null;
+  return (
+    <div className="notice row between" style={{ marginBottom: '0.75rem' }}>
+      <span>
+        <strong>You're invited.</strong> Join below to accept.
+      </span>
+      <button
+        className="btn sm ghost"
+        disabled={busy}
+        onClick={async () => {
+          setBusy(true);
+          try {
+            await api(`/api/tournaments/${d.tournament.id}/decline`, { body: {} });
+            toast('Invitation declined');
+            onDone();
+          } catch (e) {
+            toast((e as Error).message, 'error');
+          } finally {
+            setBusy(false);
+          }
+        }}
+      >
+        Decline
+      </button>
+    </div>
+  );
+}
+
 function JoinPanel(props: { d: TournamentDetail; onJoined: () => void; late?: boolean }) {
   return props.d.tournament.config.teamSize > 1 ? <TeamJoinPanel {...props} /> : <SoloJoinPanel {...props} />;
 }
@@ -695,7 +730,21 @@ function TeamJoinPanel({ d, onJoined, late }: { d: TournamentDetail; onJoined: (
   const taken = new Set(teams.flatMap((t) => (t.members ?? []).map((m) => m.player_id)));
   const myId = me?.user?.playerId;
   const canJoin = !!myId && me!.user!.role !== 'spectator';
-  const full = teams.length >= d.tournament.config.maxParticipants;
+  // Places are counted in people: a lone player takes half a team's place.
+  const { left } = capacity(entries.map((p) => ({ isTeam: !!p.members?.length })), d.tournament.config.maxParticipants, d.tournament.config.teamSize);
+  const full = left < 1 && !iAmWaiting;
+  const joinAlone = async () => {
+    setBusy(true);
+    try {
+      await api(`/api/tournaments/${d.tournament.id}/join`, { body: {} });
+      toast("You're in, waiting for a partner");
+      onJoined();
+    } catch (e) {
+      toast((e as Error).message, 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
   if (late && (!canJoin || myTeam)) return null;
   const myPlayed = myTeam && d.matches.some((m) => (m.participant_a === myTeam.id || m.participant_b === myTeam.id) && m.status === 'completed');
   return (
@@ -703,6 +752,7 @@ function TeamJoinPanel({ d, onJoined, late }: { d: TournamentDetail; onJoined: (
       <SectionTitle as="h3" right={<span className="badge gold">{teams.length} / {d.tournament.config.maxParticipants} teams</span>}>
         {late ? 'Late entry is open — find a partner' : 'Team sign-up is open — find a partner'}
       </SectionTitle>
+      <InviteAnswer d={d} onDone={onJoined} />
       <div className="row" style={{ marginBottom: '0.75rem', gap: '1rem' }}>
         {teams.map((t) => (
           <span key={t.id} className="who">
@@ -732,9 +782,9 @@ function TeamJoinPanel({ d, onJoined, late }: { d: TournamentDetail; onJoined: (
             <button
               className="btn ghost sm"
               onClick={async () => {
-                if (!window.confirm('Leave this team? Your partner will need to pair up again.')) return;
+                if (!window.confirm('Leave this tournament? Your partner stays in, waiting for a new partner.')) return;
                 try {
-                  await api(`/api/tournaments/${d.tournament.id}/teams/${myTeam.id}`, { method: 'DELETE' });
+                  await api(`/api/tournaments/${d.tournament.id}/teams/${myTeam.id}?leave=1`, { method: 'DELETE' });
                   toast('You left the team');
                   onJoined();
                 } catch (e) {
@@ -775,8 +825,18 @@ function TeamJoinPanel({ d, onJoined, late }: { d: TournamentDetail; onJoined: (
           >
             Form team
           </button>
+          {!iAmWaiting && (
+            <>
+              <span className="muted small">or</span>
+              <button className="btn" disabled={busy} onClick={joinAlone}>
+                Join without a partner
+              </button>
+            </>
+          )}
         </div>
-      ) : null}
+      ) : (
+        <div className="notice warn">{me?.user ? "Spectators can't join tournaments. Ask an organiser to make you a player." : 'Sign in to join.'}</div>
+      )}
     </section>
   );
 }
@@ -794,6 +854,7 @@ function SoloJoinPanel({ d, onJoined, late }: { d: TournamentDetail; onJoined: (
   return (
     <section className="plate accent">
       <SectionTitle as="h3" right={<span className="badge gold">{active.length} / {d.tournament.config.maxParticipants} signed up</span>}>{late ? 'Late entry is open' : 'Registration is open'}</SectionTitle>
+      <InviteAnswer d={d} onDone={onJoined} />
       {late && (
         <p className="small">
           The league is {d.lateEntry.percent}% played; late entry closes at {d.lateEntry.untilPercent}%. Joining now gives you {d.lateEntry.newMatches} matches to catch up on, and everyone else one extra match against you. Your matches are added to upcoming rounds without moving anyone's booked games.
@@ -837,10 +898,12 @@ function SoloJoinPanel({ d, onJoined, late }: { d: TournamentDetail; onJoined: (
               }
             }}
           >
-            Join this tournament
+            {d.myInvite === 'invited' ? 'Accept and join' : 'Join this tournament'}
           </button>
         </div>
-      ) : null}
+      ) : (
+        <div className="notice warn">{me?.user ? "Spectators can't join tournaments. Ask an organiser to make you a player." : 'Sign in to join.'}</div>
+      )}
     </section>
   );
 }
