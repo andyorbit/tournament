@@ -31,6 +31,16 @@ export default function ProfilePage() {
   if (q.loading) return <Loading />;
   if (q.error || !q.data) return <ErrorState error={q.error} retry={q.reload} />;
   const p = q.data.player;
+  const changePortrait = async (change: () => Promise<unknown>, done: string) => {
+    try {
+      await change();
+      toast(done);
+      await reloadMe();
+      q.reload();
+    } catch (e) {
+      toast((e as Error).message, 'error');
+    }
+  };
   const save = async () => {
     const links = Object.fromEntries(
       f.links
@@ -50,7 +60,14 @@ export default function ProfilePage() {
   };
   return (
     <div className="shell page stack" style={{ maxWidth: 1100 }}>
-      {params.get('welcome') && <div className="notice">Welcome! Add a portrait and choose your preferred faction so the others know who they're facing.</div>}
+      {params.get('welcome') && <div className="notice">Welcome! Choose your preferred faction so the others know who they're facing.</div>}
+      {!p.avatar_media_id && <div className="notice warn" role="status"><strong>You need a profile picture to enter tournaments.</strong> Upload one below{me.user.identities.some((i) => i.provider === 'discord') ? ', or use your Discord avatar' : ''}.</div>}
+      {p.avatar_media_id && params.get('join') && (
+        <div className="notice row between" role="status">
+          <span>Your picture is set. You can join the tournament now.</span>
+          <Link className="btn sm primary" to={`/t/${encodeURIComponent(params.get('join')!)}`}>Back to the tournament</Link>
+        </div>
+      )}
       {params.get('problem') && <div className="notice bad" role="alert">{params.get('problem')}</div>}
       {params.get('joined') && <div className="notice" role="status">You're entered in {params.get('joined')}.</div>}
       {params.get('linked') && <div className="notice">Discord account linked.</div>}
@@ -71,12 +88,12 @@ export default function ProfilePage() {
                   {p.avatar_media_id ? 'Replace portrait' : 'Upload portrait'}
                 </button>
                 {p.avatar_media_id && (
-                  <button className="btn ghost sm" onClick={async () => { await put('/api/players/me', { avatarMediaId: null }); q.reload(); }}>
+                  <button className="btn ghost sm" onClick={() => void changePortrait(() => put('/api/players/me', { avatarMediaId: null }), 'Portrait removed')}>
                     Remove portrait
                   </button>
                 )}
                 {me.user.identities.some((i) => i.provider === 'discord') && (
-                  <button className="btn ghost sm" onClick={async () => { await api('/api/players/me/discord-avatar', { body: {} }); toast('Imported your Discord avatar'); q.reload(); }}>
+                  <button className="btn ghost sm" onClick={() => void changePortrait(() => api('/api/players/me/discord-avatar', { body: {} }), 'Imported your Discord avatar')}>
                     Use my Discord avatar
                   </button>
                 )}
@@ -182,6 +199,7 @@ export default function ProfilePage() {
               await uploadBlob(blob, `${crop}.webp`, 'player', p.id, crop, w, h);
               toast(crop === 'avatar' ? 'Portrait updated' : 'Banner updated');
               setCrop(null);
+              await reloadMe();
               q.reload();
             } catch (e) {
               toast((e as Error).message, 'error');

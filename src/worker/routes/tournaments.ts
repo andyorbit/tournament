@@ -441,7 +441,7 @@ tournaments.post('/:id/teams', async (c) => {
   const a = b.playerId && staff ? b.playerId : u.playerId;
   if (!a) throw new HttpError(400, 'no_player', 'You need a player profile to join');
   if (!staff) await rateLimit(c, 'team-create', 5, 3600);
-  return c.json({ ok: true, ...(await createTeam(c.env.DB, u, t, a, b.partnerId, { name: b.name, staff, overrideCutoff: staff && b.overrideCutoff })) });
+  return c.json({ ok: true, ...(await createTeam(c.env.DB, u, t, a, b.partnerId, { name: b.name, staff, overrideCutoff: staff && b.overrideCutoff, requirePortraits: a === u.playerId })) });
 });
 
 tournaments.delete('/:id/teams/:pid', async (c) => {

@@ -12,6 +12,7 @@ export interface Me {
   displayName: string;
   identities: { provider: string; provider_username: string | null }[];
   hasPassword: boolean;
+  hasPortrait: boolean;
 }
 
 export interface MeResponse {

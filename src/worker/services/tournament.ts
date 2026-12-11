@@ -7,6 +7,7 @@ import type { BracketStageConfig, BracketState, EngineMatch, LeagueStageConfig, 
 import { HttpError, all, first, newId, nowIso, parseJson, run, slugify } from '../lib/util';
 import { capacity } from '../../shared/invites';
 import { audit, activity } from '../lib/audit';
+import { requirePortraits } from './portrait';
 import { emitEvent, cancelMatchDeliveries, scheduleMatchReminders } from './notify';
 import type { SessionUser } from '../env';
 
@@ -344,7 +345,7 @@ export async function addParticipant(
   t: TournamentRow,
   playerId: string,
   factionId: string | null,
-  opts: { overrideCutoff?: boolean; selfJoin?: boolean; enforceMax?: boolean } = {},
+  opts: { overrideCutoff?: boolean; selfJoin?: boolean; enforceMax?: boolean; requirePortrait?: boolean } = {},
 ): Promise<{ added: boolean; created: number; newRounds: number; raisedMax?: number }> {
   const late = await lateEntryStatus(db, t);
   if (['completed', 'archived', 'cancelled'].includes(t.status)) throw new HttpError(409, 'closed', `This tournament is ${t.status === 'cancelled' ? 'cancelled' : 'over'}, so no one can join it.`);
@@ -357,6 +358,7 @@ export async function addParticipant(
   }
   const existing = await first<{ id: string; status: string }>(db, 'SELECT id, status FROM participants WHERE tournament_id = ? AND player_id = ?', t.id, playerId);
   if (existing?.status === 'active') return { added: false, created: 0, newRounds: 0 };
+  if (opts.requirePortrait) await requirePortraits(db, [playerId], playerId);
   // 2v2: someone joining alone (e.g. by invitation) is entered as "waiting for a partner".
   // They get no fixtures; fixtures can't be generated until everyone is in a team.
   let awaitingPartner = false;

@@ -11,6 +11,7 @@ import { ensureCommunity, ensureDefaultGame } from '../services/bootstrap';
 import { discordUrl } from '../lib/discord';
 import { autoImportDiscordAvatar } from '../services/discordAvatar';
 import { addParticipant, type TournamentRow } from '../services/tournament';
+import { hasPortrait } from '../services/portrait';
 import { inviteUsedUp } from '../../shared/invites';
 
 export const auth = new Hono<AppEnv>();
@@ -38,7 +39,7 @@ auth.get('/me', async (c) => {
     hasPassword = !!(await first<{ p: string | null }>(c.env.DB, 'SELECT password_hash p FROM users WHERE id = ?', u.id))?.p;
   }
   return c.json({
-    user: u ? { id: u.id, role: u.role, email: u.email, emailVerified: u.emailVerified, timezone: u.timezone, playerId: u.playerId, displayName: u.displayName, identities, hasPassword } : null,
+    user: u ? { id: u.id, role: u.role, email: u.email, emailVerified: u.emailVerified, timezone: u.timezone, playerId: u.playerId, displayName: u.displayName, identities, hasPassword, hasPortrait: await hasPortrait(c.env.DB, u.playerId) } : null,
     needsSetup: !users?.n,
     accessMode: community?.access_mode ?? 'private',
     providers: { password: legacy || !discordConfigured(c.env), discord: discordConfigured(c.env) },
@@ -190,7 +191,7 @@ async function redeemInvite(db: D1Database, inv: InviteRow, userId: string): Pro
   if (p.role === 'spectator') return { slug, joined: null, problem: `You're not in ${t.name}: spectators can't compete. Ask the organiser to make you a player.` };
   // An organiser's invitation counts as approval to join late, up to the cut-off.
   try {
-    await addParticipant(db, inv.created_by, t, p.id, null);
+    await addParticipant(db, inv.created_by, t, p.id, null, { requirePortrait: true });
   } catch (e) {
     if (!(e instanceof HttpError)) throw e;
     return { slug, joined: null, problem: `You're not in ${t.name} yet: ${e.message}` };
@@ -323,9 +324,10 @@ auth.get('/discord/callback', async (c) => {
       else stmts.push(c.env.DB.prepare('INSERT INTO players (id, community_id, user_id, display_name) VALUES (?,?,?,?)').bind(newId('p_'), inv.community_id, userId, (me.global_name ?? me.username).slice(0, 40)));
       await c.env.DB.batch(stmts);
       await saveGames(c.env.DB, inv.community_id, userId, data.games);
+      // Before the invitation: entering a tournament needs a picture, and this is usually it.
+      await autoImportDiscordAvatar(c.env, userId);
       const entry = await redeemInvite(c.env.DB, inv, userId);
       await audit(c.env.DB, inv.community_id, userId, 'invite.redeem', 'invitation', inv.id, undefined, entry);
-      await autoImportDiscordAvatar(c.env, userId);
       await createSession(c, userId);
       return c.redirect(`/profile?welcome=1${entry.problem ? `&problem=${encodeURIComponent(entry.problem)}` : ''}${entry.joined ? `&joined=${encodeURIComponent(entry.joined)}` : ''}`);
     }

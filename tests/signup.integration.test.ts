@@ -45,6 +45,15 @@ class Client {
     const state = new URL(start.location).searchParams.get('state')!;
     return (await this.req(`/api/auth/discord/callback?code=${id}&state=${state}`)).location;
   }
+  /** Uploads a tiny profile picture through the real pipeline. */
+  async portrait() {
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
+    const up = await this.req('/api/uploads', { body: { filename: 'me.png', size: png.length, mime: 'image/png', entityType: 'player', entityId: (await this.me()).playerId, role: 'avatar' } });
+    expect(up.status, JSON.stringify(up.json)).toBe(200);
+    const cookie = [...this.jar].map(([k, v]) => `${k}=${v}`).join('; ');
+    expect((await fetch(BASE + up.json.uploadUrl, { method: 'PUT', headers: { origin: BASE, cookie, 'content-type': 'image/png' }, body: png })).status).toBe(200);
+    expect((await this.req(`${up.json.uploadUrl}/complete`, { body: {} })).status).toBe(200);
+  }
   async me() {
     return (await this.req('/api/auth/me')).json.user;
   }
@@ -69,10 +78,11 @@ d('Discord sign-up, invitations and opt-in', () => {
   };
   const detail = async (id: string, c: Client = admin) => (await c.req(`/api/tournaments/${id}`)).json;
   const entry = async (id: string, pid: string) => (await detail(id)).participants.find((p: any) => p.player_id === pid && p.status === 'active');
-  const signUp = async (id: string, extra = '') => {
+  const signUp = async (id: string, extra = '', picture = true) => {
     const c = new Client();
     const { token } = await invite({ days: 1, maxUses: 1 });
     expect(await c.discord(id, `mode=login&invite=${token}${extra}`)).toContain('/profile?welcome=1');
+    if (picture) await c.portrait();
     return c;
   };
 
@@ -134,7 +144,11 @@ d('Discord sign-up, invitations and opt-in', () => {
     const t = await tournament('Link', { max: 8 });
     const inv = await invite({ days: 1, maxUses: 5, tournamentId: t.id });
     const a = new Client();
-    expect(await a.discord(`${run}20`, `mode=login&invite=${inv.token}`)).toContain('joined=Link');
+    // The stand-in Discord has no avatars, so a newcomer gets an account but is told to add a picture.
+    expect(await a.discord(`${run}20`, `mode=login&invite=${inv.token}`)).toContain('need a profile picture');
+    expect(await entry(t.id, (await a.me()).playerId)).toBeFalsy();
+    await a.portrait();
+    expect((await a.req('/api/auth/invite/accept', { body: { token: inv.token } })).json.joined).toContain('Link');
     expect(await entry(t.id, (await a.me()).playerId)).toBeTruthy();
     await admin.req(`/api/tournaments/${t.id}`, { method: 'PUT', body: { status: 'cancelled' } });
     const b = new Client();
@@ -145,7 +159,7 @@ d('Discord sign-up, invitations and opt-in', () => {
     // An existing member is refused out loud too, without using up the link.
     const c = await signUp(`${run}22`);
     expect((await c.req('/api/auth/invite/accept', { body: { token: inv.token } })).json.problem).toContain('cancelled');
-    expect((await admin.req('/api/admin/invitations')).json.invitations.find((i: any) => i.id === inv.id).uses).toBe(2);
+    expect((await admin.req('/api/admin/invitations')).json.invitations.find((i: any) => i.id === inv.id).uses).toBe(3);
   });
 
   it('a signed-out member who opens a tournament link is entered, not just signed in', async () => {
@@ -218,6 +232,32 @@ d('Discord sign-up, invitations and opt-in', () => {
     expect((await detail(t.id, a)).myInvite).toBe('invited');
     const draft = await tournament('Draft', { status: 'draft' });
     expect((await admin.req(`/api/tournaments/${draft.id}/invitations`, { body: { playerIds: [(await a.me()).playerId] } })).status).toBe(409);
+  });
+
+  it('a profile picture is mandatory to sign up, alone or as a pair', async () => {
+    const solo = await tournament('Faces');
+    const pairs = await tournament('Face Pairs', { teamSize: 2 });
+    const bare = await signUp(`${run}70`, '', false);
+    const ok = await signUp(`${run}71`);
+    const [bareId, okId] = [(await bare.me()).playerId, (await ok.me()).playerId];
+    expect((await bare.me()).hasPortrait).toBe(false);
+    for (const t of [solo, pairs]) expect((await bare.req(`/api/tournaments/${t.id}/join`, { body: {} })).json.error).toBe('portrait_required');
+    const partner = await ok.req(`/api/tournaments/${pairs.id}/teams`, { body: { partnerId: bareId } });
+    expect(partner.json.error).toBe('partner_portrait_required');
+    expect(partner.json.message).toContain(`user${run}70`);
+    expect((await detail(pairs.id)).participants).toHaveLength(0);
+    // Without a tournament, the picture can come and go; once entered, it has to stay.
+    await bare.portrait();
+    expect((await bare.me()).hasPortrait).toBe(true);
+    expect((await bare.req('/api/players/me', { method: 'PUT', body: { avatarMediaId: null } })).status).toBe(200);
+    await bare.portrait();
+    expect((await bare.req(`/api/tournaments/${pairs.id}/teams`, { body: { partnerId: okId } })).status).toBe(200);
+    for (const c of [bare, ok]) expect((await c.req('/api/players/me', { method: 'PUT', body: { avatarMediaId: null } })).json.error).toBe('portrait_required');
+    expect((await bare.req('/api/players/me', { method: 'PUT', body: { bio: 'hello' } })).status).toBe(200);
+    expect((await bare.req(`/api/tournaments/${solo.id}/join`, { body: {} })).status).toBe(200);
+    // Organisers can still enter someone without a picture.
+    const guest = await signUp(`${run}72`, '', false);
+    expect((await admin.req(`/api/tournaments/${solo.id}/participants`, { body: { playerId: (await guest.me()).playerId } })).status).toBe(200);
   });
 
   it('2v2: lone joiners wait, splits and refusals never lose anyone, full is full', async () => {

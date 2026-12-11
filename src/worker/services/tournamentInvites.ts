@@ -140,7 +140,7 @@ export async function optIn(db: D1Database, actor: SessionUser, t: TournamentRow
   const late = await lateEntryStatus(db, t);
   if (t.status !== 'registration_open' && !(late.open && (late.selfJoin || invited))) throw new HttpError(409, 'closed', 'Registration is not open for this tournament');
   if (factionId && !(await first(db, "SELECT 1 FROM factions WHERE id = ? AND game_id = ? AND status = 'active'", factionId, t.game_id))) throw new HttpError(400, 'validation', 'Unknown faction');
-  return addParticipant(db, actor.id, t, actor.playerId, factionId, { selfJoin: !invited, enforceMax: true });
+  return addParticipant(db, actor.id, t, actor.playerId, factionId, { selfJoin: !invited, enforceMax: true, requirePortrait: true });
 }
 
 export async function declineInvite(db: D1Database, actor: SessionUser, t: TournamentRow) {

@@ -1,4 +1,5 @@
 import { Hono } from 'hono';
+import { currentTournament } from '../services/portrait';
 import { importDiscordAvatar } from '../services/discordAvatar';
 import { z } from 'zod';
 import type { AppEnv } from '../env';
@@ -150,6 +151,10 @@ players.put('/me', async (c) => {
       const ok = await first(c.env.DB, "SELECT 1 FROM media WHERE id = ? AND (uploaded_by = ? OR collection IS NOT NULL) AND status = 'ready' AND category = 'image'", mid, u.id);
       if (!ok) throw new HttpError(400, 'validation', 'Choose one of your own images');
     }
+  }
+  if (b.avatarMediaId === null) {
+    const t = await currentTournament(c.env.DB, u.playerId);
+    if (t) throw new HttpError(409, 'portrait_required', `You're in ${t.name}, so you need a profile picture. You can replace it, but not remove it.`);
   }
   await updateProfile(c.env.DB, u.playerId, b, u.id);
   return c.json({ ok: true });

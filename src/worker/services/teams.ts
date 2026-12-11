@@ -2,6 +2,7 @@ import type { SessionUser } from '../env';
 import type { TournamentConfig } from '../../shared/engine/types';
 import { HttpError, logError, all, first, newId, parseJson, run } from '../lib/util';
 import { audit, activity } from '../lib/audit';
+import { requirePortraits } from './portrait';
 import { addParticipant, generateLeague, lateEntryStatus, type TournamentRow } from './tournament';
 
 /**
@@ -59,7 +60,7 @@ export async function createTeam(
   t: TournamentRow,
   aId: string,
   bId: string,
-  opts: { name?: string | null; staff: boolean; overrideCutoff?: boolean },
+  opts: { name?: string | null; staff: boolean; overrideCutoff?: boolean; requirePortraits?: boolean },
 ) {
   const cfg = parseJson<TournamentConfig>(t.config, null as never);
   if (!isTeamEvent(cfg)) throw new HttpError(400, 'not_team_event', 'This tournament is not a team event');
@@ -72,6 +73,7 @@ export async function createTeam(
     const open = t.status === 'registration_open' || (await lateEntryStatus(db, t)).open;
     if (!open) throw new HttpError(409, 'closed', 'Team sign-up is not open. Ask an organiser to add your team.');
   }
+  if (opts.requirePortraits) await requirePortraits(db, [aId, bId], aId);
   // Players entered on their own (e.g. before the event became 2v2) are folded into the team,
   // as long as they haven't played; their unplayed solo fixtures go.
   const solo = await all<{ id: string; player_id: string; seed: number | null; faction_id: string | null; joined_at: string }>(db, "SELECT id, player_id, seed, faction_id, joined_at FROM participants WHERE tournament_id = ? AND player_id IN (?,?) AND status = 'active'", t.id, aId, bId);

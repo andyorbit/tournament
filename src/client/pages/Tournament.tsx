@@ -710,6 +710,20 @@ function InviteAnswer({ d, onDone }: { d: TournamentDetail; onDone: () => void }
   );
 }
 
+/** Shown in place of the join buttons until the player has a profile picture. */
+function PortraitNeeded({ slug }: { slug: string }) {
+  return (
+    <div className="notice warn row between">
+      <span>
+        <strong>Add a profile picture to join.</strong> Every player in a tournament needs one.
+      </span>
+      <Link className="btn sm primary" to={`/profile?join=${encodeURIComponent(slug)}`}>
+        Add my picture
+      </Link>
+    </div>
+  );
+}
+
 function JoinPanel(props: { d: TournamentDetail; onJoined: () => void; late?: boolean }) {
   return props.d.tournament.config.teamSize > 1 ? <TeamJoinPanel {...props} /> : <SoloJoinPanel {...props} />;
 }
@@ -798,6 +812,8 @@ function TeamJoinPanel({ d, onJoined, late }: { d: TournamentDetail; onJoined: (
         </div>
       ) : full ? (
         <div className="notice warn">All team places are taken.</div>
+      ) : canJoin && !me!.user!.hasPortrait ? (
+        <PortraitNeeded slug={d.tournament.slug} />
       ) : canJoin ? (
         <div className="row">
           <select value={partner} onChange={(e) => setPartner(e.target.value)} aria-label="Your partner" style={{ width: 'auto' }}>
@@ -872,6 +888,8 @@ function SoloJoinPanel({ d, onJoined, late }: { d: TournamentDetail; onJoined: (
         <div className="notice">You're in. Fixtures appear here once the organiser launches the tournament.</div>
       ) : full ? (
         <div className="notice warn">This tournament is full.</div>
+      ) : canJoin && !me!.user!.hasPortrait ? (
+        <PortraitNeeded slug={d.tournament.slug} />
       ) : canJoin ? (
         <div className="row">
           {!!game.data?.game.factions.length && (
